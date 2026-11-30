@@ -1,6 +1,27 @@
-// Ceratek lathe screen: the operator's guided sequence for one tube. The steps are described in
-// Plan.h (the group's plan, 2026-11-24). Everything the operator sees and answers goes through a
-// small Ui object: on the controller the touchscreen (TouchUi), in the PC tests a scripted list.
+// Ceratek lathe screen: the operator's job for one tube, as Kou designed it (2026-11-30: the
+// interactive mock-up Ceratek-DEMO.html and the group's discussion of it).
+//
+//   Calibration (at power-on, from the main menu, and before a job or a manual move when the
+//   position is not known): the tube's axis X has no switch; Y goes back to switch B, then Z
+//   along the tube to switch C (that corner is the origin), then along the tube to switch A to
+//   find how far apart C and A are (the group's order, B, C, A; 2026-11-30), and back to the
+//   origin. From then on the arrows and the cut stop just short of A.
+//   New Job:
+//     Step 1  the operator moves the blade (up / down: Y) to the start end of the tube, close to it.
+//     Step 2  then along the tube (left / right: Z) to its far end: that is the length.
+//     Step 3  how much further toward the tube the next cut goes (the first one: from the Step 1
+//             position). The cut: the blade goes in, the tube turns while the blade travels the
+//             length, then the blade comes back out and to the start end.
+//     Step 4  does the blade touch the tube? No: Step 3 again. Yes: Step 5.
+//     Step 5  the outer diameter now (measured with a caliper) and the one wanted. The blade goes
+//             in by half the difference, in cuts no deeper than max_pass_mm each.
+//     Step 6  at the target? No: Step 5 again. Yes: back to the origin, and the job is done.
+//   Abort, at any time in the job: the screen holds the machine and asks; yes ends the job.
+//   The arrows (Steps 1 and 2, the manual page): a tap moves a small step; holding moves on,
+//   faster after a while (never faster toward the tube), until let go or the end of the axis.
+//
+// Everything the operator sees and answers goes through a small Ui object: on the controller
+// the touchscreen (TouchUi), in the PC tests a scripted list.
 #pragma once
 
 #include <string>
@@ -11,70 +32,82 @@
 
 namespace lathe {
 
-    // The operator chose to end the session.
+    // The job was ended (Abort, or leaving the page).
     struct Quit {};
 
-    // The operator chose to go back to the previous question (only where a question allows it).
-    struct GoBack {};
+    // What the operator did with the arrows since the screen was last asked.
+    struct JogEvent {
+        enum class Kind { None, Tap, Hold, Release, Next };
+        Kind kind = Kind::None;
+        char axis = 0;  // 'Y' or 'Z'
+        int  dir  = 0;  // +1 toward the tube (Y) or toward the far end, switch A (Z); -1 back
+    };
 
-    // The two buttons of each step: OK (this is right) and Return (not right: the step's other way).
-    // End: the operator ended the session while the buttons were offered.
-    enum class Choice { None, Ok, Return, End, Settings };
+    // A value the operator typed that cannot be used; the question comes again. `value`: the
+    // limit that was passed (mm), where there is one.
+    enum class Refusal {
+        TooSmall,         // Step 3: less than 0.01 mm
+        MoreThanOneCut,   // Step 3: more than max_pass_mm
+        NoRoom,           // Steps 3 and 5: the blade cannot go that far toward the tube
+        Missing,          // Step 5: a diameter is empty or not above 0
+        TargetNotSmaller, // Step 5: the target is not smaller than the diameter now
+        LengthTooShort,   // Step 2: the blade was hardly moved along the tube
+    };
+    std::string describe(Refusal why, double value);  // in English, for the log and the tests
 
-    // What a step's two buttons say on the screen (2026-11-27: "Deeper" rather than "Return").
-    struct Labels {
-        std::string ok   = "OK";
-        std::string back = "Return";
+    // What the job is doing now, with its numbers, for the screen's pages. Fields not named for
+    // a step are left at 0.
+    struct JobView {
+        enum class Step { None, Calibrating, Position, Length, Depth, Cutting, Contact, Diameters, Result, Back };
+        Step   step      = Step::None;
+        int    number    = 0;  // the step's number on the screen (1 to 6); 0 outside the six
+        int    axes_done = 0;  // Calibrating: 1 X (it has no switch), 2 and Y (switch B), 3 and Z (switches C and A, back at the origin)
+        double depth_mm  = 0;  // the depth of the last cut (Cutting: of this one), from the Step 1 position
+        double pass_mm   = 0;  // Cutting: how much deeper this cut goes than the one before
+        int    pass      = 0;  // Cutting: this cut, of
+        int    passes    = 0;  //          this many in a row (Step 5 may need several)
+        double z_start   = 0;  // Length, Cutting: machine Z of the start end
+        double z_end     = 0;  // Cutting: machine Z of the far end
+        double length_mm = 0;  // Cutting; Calibrating (done): switch C to switch A
+        double current_od = 0; // Result: the diameter measured before the cut
+        double target_od  = 0; // Result: the diameter wanted
+        double tube_rpm  = 0;  // Cutting
+        double feed      = 0;  // Cutting: mm/min along the tube
     };
 
     class Ui {
     public:
-        virtual ~Ui()                                         = default;
-        virtual void        say(const std::string& text)       = 0;
-        virtual double      ask_number(const std::string& prompt) = 0;
-        virtual bool        confirm(const std::string& prompt)    = 0;
-
-        // A number for one of a list of questions: shown pre-filled with `initial` (unless it is
-        // NaN), and, when `can_go_back`, with a way back to the previous question, which throws
-        // GoBack. A Ui without those features just asks the number.
-        virtual double ask_value(const std::string& prompt, double initial, bool can_go_back) {
-            (void)initial;
-            (void)can_go_back;
-            return ask_number(prompt);
-        }
-
-        // OK / Return, waiting for the answer (throws Quit if the session is ended instead).
-        virtual Choice choose(const std::string& prompt, const Labels& labels) = 0;
-        // The same with a third button that opens the movement settings (returns Settings).
-        virtual Choice choose_or_settings(const std::string& prompt, const Labels& labels) { return choose(prompt, labels); }
-        // OK / Return shown while the machine moves: offer() shows them, poll_choice() returns
-        // None until one is pressed (each press once), withdraw() takes them away.
-        virtual void   offer(const std::string& prompt, const Labels& labels) = 0;
-        virtual Choice poll_choice()                    = 0;
-        virtual void   withdraw()                       = 0;
-        // The operator went back to the main page: the session must end without doing more.
-        virtual bool aborted() { return false; }
-        // A stop nobody planned: a switch touched where none should be (during the depth steps,
-        // the cut, the way back, a manual move), a failed homing. Planned switch touches
-        // (homing at B and C, Locate and the length measurement at A) are messages, not this.
-        // On the touchscreen: red, with the buzzer. A Ui without it shows it as a message.
-        virtual void warn(const std::string& text) { say("WARNING: " + text); }
-        // The operator stopped the machine (the main-page button, Stop during homing): the stop
-        // that follows is a message, not a warning.
-        virtual bool stopped_on_purpose() { return aborted(); }
-        // Does the tube (X) turn during the cut? The screen always says yes (2026-11-27); a test
-        // may say no.
-        virtual bool rotation_on() { return true; }
+        virtual ~Ui() = default;
+        virtual void   say(const std::string& text) = 0;  // a message for the log
+        virtual void   refuse(Refusal why, double value) { say(describe(why, value)); }
+        // Step 3: a number on the keypad. Throws Quit when the job is aborted.
+        virtual double ask_number(const std::string& prompt) = 0;
+        // Steps 4 and 6: yes or no. Throws Quit when the job is aborted.
+        virtual bool   confirm(const std::string& prompt) = 0;
+        // Step 5: both diameters on one page, shown first with the values passed in (NaN:
+        // empty). Throws Quit when the job is aborted.
+        virtual void   ask_diameters(double& current, double& target) = 0;
+        // The arrows: the next thing the operator did with them (None: nothing new).
+        virtual JogEvent next_jog() = 0;
+        // Abort was confirmed: the job must end without doing more.
+        virtual bool   aborted() { return false; }
+        // A stop nobody planned: a switch touched where none should be (a cut, the way back, a
+        // manual move), a failed calibration. On the touchscreen a warning page and three beeps.
+        virtual void   warn(const std::string& text) { say("WARNING: " + text); }
+        // The operator stopped the machine (Abort, Stop): the stop that follows is no warning.
+        virtual bool   stopped_on_purpose() { return aborted(); }
+        // Does the tube (X) turn during the cut? The screen always says yes; a test may not.
+        virtual bool   rotation_on() { return true; }
+        // The job's step and its numbers, whenever they change.
+        virtual void   view(const JobView& v) { (void)v; }
     };
 
     struct CutResult {
-        bool   cut      = false;  // the cut was made
-        int    rounds   = 0;      // depth rounds until OK
-        double depth_mm = 0;      // from the start corner toward the tube
-        double length_mm = 0;     // along the tube
-        double start_z_mm = 0;    // where the length starts (machine Z)
-        double tube_rpm = 0;      // chosen by the operator before the cut
-        double cut_feed_mm_per_min = 0;
+        int    cuts      = 0;      // cuts made
+        double depth_mm  = 0;      // the deepest cut, from the Step 1 position toward the tube
+        double length_mm = 0;      // along the tube
+        double target_od = 0;      // the diameter of the last Step 5 (0 if never reached)
+        bool   done      = false;  // Step 6 was answered yes
     };
 
     class Session {
@@ -82,9 +115,6 @@ namespace lathe {
         Session(Machine& machine, const CutSettings& settings, Ui& ui) : machine(machine), settings(settings), ui(ui) {}
 
         CutResult run();
-        // The step per round the operator chose for this tube (or changed in Settings), for the
-        // screen to offer it again next time; 0 if the job ended before the step was asked.
-        double depth_step() const { return _step_chosen ? _step : 0; }
 
         Machine&    machine;
         CutSettings settings;
@@ -93,25 +123,28 @@ namespace lathe {
 
     private:
         void   make_ready();
-        void   movement_settings();
-        void   find_depth();
-        void   find_length();
-        void   cut_parameters();
-        void   cut();
+        void   position_blade();  // Step 1
+        void   measure_length();  // Step 2
+        double ask_pass();        // Step 3
+        void   cut(double depth, int number, int pass, int passes, double pass_mm);
         void   go_back();
-        double z_now();
-        bool   step_ok(double step);  // says why not when it is not
-        double _step      = 0;  // depth step per round, mm (the operator may change it)
-        bool   _step_chosen = false;  // the operator answered the step question in this job
-        double _move_feed = 0;  // speed of the depth steps and the length measurement, mm/min
+        double room();            // how much deeper than the Step 1 position the blade may go
+        double _y_ref = 0, _z_start = 0, _z_end = 0;  // Steps 1 and 2, machine coordinates
+        double _depth = 0;                            // the deepest cut so far
     };
 
-    // Locating (the group's plan, 2026-11-24), separate from a tube job: home (switch B, then
-    // switch C), travel along the tube to switch A to measure how far apart C and A are, then
-    // go back to the zero point (bottom left): Z to 0, then Y to 0; reaching 0 ends it, and so
-    // does a switch touched on the way (a warning). Returns the C-to-A distance (mm).
-    // Throws Stopped or MachineError like the Machine calls it makes.
-    double locate(Machine& machine, const CutSettings& settings, Ui& ui);
+    // Calibration (see the top). Returns the C-to-A distance (mm). A switch touched on the way
+    // back to the origin is a warning: the distance is returned, and the machine needs calibrating
+    // again. Throws Stopped or MachineError.
+    double calibrate(Machine& machine, const CutSettings& settings, Ui& ui);
+
+    // The manual page: the arrows move Y (up / down) and Z (left / right) as in Steps 1 and 2
+    // until the operator leaves the page (JogEvent Next). Calibrates first when needed.
+    void manual_moves(Machine& machine, const CutSettings& settings, Ui& ui);
+
+    // The arrows until Next, for the axes in `axes` ("Y", "Z" or "YZ"). Throws Quit when the job
+    // is aborted, and Stopped on a stop (switch A in Step 2 is the caller's to judge).
+    void arrows(Machine& machine, const CutSettings& settings, Ui& ui, const std::string& axes);
 
     // " Pressed now: switch C." from a status report's Pn field (Y = B, Z = C, P = A), or "".
     std::string switch_note(const Status& s);

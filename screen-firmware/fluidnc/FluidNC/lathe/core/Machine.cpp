@@ -87,6 +87,42 @@ namespace lathe {
         link.drain(quiet, _reset_wait_s + 1, _reset_wait_s);
     }
 
+    void Machine::check_stop() {
+        if (stop_requested && stop_requested()) {
+            stop_kept();
+            throw Stopped("Stopped by the operator.");
+        }
+    }
+
+    void Machine::stop_kept(double timeout_s) {
+        Status s = status();
+        if (s.state == "Home") {
+            reset();
+            return;
+        }
+        if (s.state == "Run" || s.state == "Jog") {
+            hold();
+        }
+        double deadline = _clock.now() + timeout_s;
+        while (true) {
+            s = status();
+            if (s.alarmed() || s.state == "Idle") {
+                return;  // nothing moves and nothing waits
+            }
+            if ((s.state == "Hold" && s.substate == 0) || _clock.now() >= deadline) {
+                break;
+            }
+            sleep(_poll_s);
+        }
+        link.realtime(RT_SOFT_RESET);
+        sleep(_reset_wait_s);
+        double quiet = _reset_wait_s < 0.5 ? _reset_wait_s : 0.5;
+        link.drain(quiet, _reset_wait_s + 1, _reset_wait_s);
+        if (status().alarmed()) {
+            needs_homing = true;  // the hold had not finished: the position may be lost
+        }
+    }
+
     void Machine::require_idle() {
         Status s = status();
         if (s.has_pin(STOP_PIN)) {
@@ -102,10 +138,17 @@ namespace lathe {
 
     void Machine::command(const std::string& line, double timeout_s, const std::string& what_in, bool from_alarm) {
         std::string what = what_in.empty() ? "Command '" + line + "'" : what_in;
-        size_t      mark = link.unsolicited.size();
+        while (hold_requested && hold_requested()) {  // Abort is being asked: nothing new starts
+            check_stop();
+            status();  // keeps watching the controller meanwhile
+            sleep(_poll_s > 0 ? _poll_s : 0.05);
+        }
+        check_stop();
+        size_t mark = link.unsolicited.size();
         link.send(line);
         double deadline = _clock.now() + (timeout_s >= 0 ? timeout_s : _reply_s);
         while (true) {
+            check_stop();
             Status                   s       = status();
             std::vector<std::string> replies = link.unsolicited.since(mark);
             for (const auto& r : replies) {
@@ -142,6 +185,7 @@ namespace lathe {
         double deadline     = timeout_s < 0 ? -1 : _clock.now() + timeout_s;
         int    idle_in_a_row = 0;
         while (idle_in_a_row < 3) {  // a move may not have started at the very first look
+            check_stop();
             Status s = status();
             if (s.alarmed()) {
                 stopped(s, "The move");

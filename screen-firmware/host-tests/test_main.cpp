@@ -374,6 +374,43 @@ TEST(test_a_pause_keeps_the_pass_alive_and_resume_finishes_it) {
     CHECK_EQ(r.lathe.status().state, std::string("Idle"));
 }
 
+TEST(test_abort_holds_the_machine_then_resets_it_keeping_the_position) {
+    Rig  r;
+    bool stop = false, ask = false;
+    r.lathe.stop_requested = [&] { return stop; };
+    r.lathe.hold_requested = [&] { return ask; };
+    r.lathe.home();
+    r.board.on_poll = [&](int n) {
+        if (n == r.board.polls && r.board.state == "Run" && !ask) {
+            r.board.write(reinterpret_cast<const uint8_t*>("!"), 1);  // the screen's feed hold on Abort
+            ask = true;
+        } else if (ask && r.board.state == "Hold") {
+            stop = true;  // "Yes, abort"
+        }
+    };
+    CHECK(contains(expect_throw<Stopped>([&] { r.lathe.run(PASS); }), "Stopped by the operator"));
+    CHECK_EQ(r.lathe.status().state, std::string("Idle"));  // reset from a finished hold: no alarm
+    CHECK(!r.lathe.needs_homing);                            // so the position is kept
+}
+
+TEST(test_nothing_new_starts_while_abort_is_asked) {
+    Rig r;
+    r.lathe.home();  // homing came first; now the operator pressed Abort
+    bool ask = true, stop = false;
+    r.lathe.hold_requested = [&] { return ask; };
+    r.lathe.stop_requested = [&] { return stop; };
+    int looks = 0;
+    r.board.on_poll = [&](int) {
+        if (++looks == 5) {
+            ask = false;  // "Continue job"
+        }
+    };
+    size_t before = r.board.received.size();
+    r.lathe.run(PASS);
+    CHECK(r.board.received.size() > before);  // sent only after Continue
+    CHECK(looks >= 5);
+}
+
 TEST(test_a_controller_that_stops_answering_is_reported_not_waited_on_forever) {
     Rig r;
     r.lathe.home();
@@ -397,13 +434,65 @@ TEST(test_an_old_alarm_line_waiting_in_the_input_is_not_taken_for_a_new_stop) {
 class Script : public Ui {
 public:
     explicit Script(std::vector<std::string> answers) : answers(std::move(answers)) {}
-    void        say(const std::string& text) override { said.push_back(text); }
+    void say(const std::string& text) override { said.push_back(text); }
     // warnings are kept apart from messages: the screen beeps for these only
-    void        warn(const std::string& text) override { warned.push_back(text); }
-    bool        on_purpose = false;  // as after the main-page button or Stop during homing
-    bool        stopped_on_purpose() override { return on_purpose; }
-    std::vector<std::string> warned;
-    bool        warned_of(const std::string& phrase) const {
+    void warn(const std::string& text) override { warned.push_back(text); }
+    void refuse(Refusal why, double value) override {
+        refused.push_back(why);
+        said.push_back(describe(why, value));
+    }
+    bool on_purpose = false;  // as after Abort or Stop
+    bool stopped_on_purpose() override { return on_purpose || abort; }
+    bool abort = false;  // Abort confirmed
+    bool aborted() override { return abort; }
+    bool rotate = true;  // the screen always turns the tube in the cut; a test may not
+    bool rotation_on() override { return rotate; }
+    std::vector<JobView> views;  // every step the job told the screen, in order
+    void view(const JobView& v) override { views.push_back(v); }
+    double ask_number(const std::string& prompt) override { return std::stod(next(prompt)); }
+    bool   confirm(const std::string& prompt) override { return next(prompt) == "y"; }
+    // "current/target", e.g. "20/19"; an empty side stands for an empty box
+    void ask_diameters(double& current, double& target) override {
+        shown.push_back({ current, target });
+        std::string a     = next("diameters");
+        size_t      slash = a.find('/');
+        std::string c = a.substr(0, slash), t = a.substr(slash + 1);
+        current = c.empty() ? NAN : std::stod(c);
+        target  = t.empty() ? NAN : std::stod(t);
+    }
+    std::vector<std::pair<double, double>> shown;  // what Step 5 showed first, each time
+    // The arrows: each look takes the next of `jogs`: "Y+" / "Y-" / "Z+" / "Z-" a tap, with
+    // "hold" added holding, "release", "next", "wait" (nothing new). With none left the
+    // operator presses Next; after a few of those in a row, the operator walks away.
+    JogEvent next_jog() override {
+        JogEvent e;
+        if (jogs.empty()) {
+            if (++idle_nexts > 5) {
+                throw Quit {};
+            }
+            e.kind = JogEvent::Kind::Next;
+            return e;
+        }
+        std::string j = jogs.front();
+        jogs.erase(jogs.begin());
+        if (on_jog) {
+            on_jog(j);
+        }
+        if (j == "next") {
+            e.kind = JogEvent::Kind::Next;
+        } else if (j == "release") {
+            e.kind = JogEvent::Kind::Release;
+        } else if (j != "wait") {
+            e.axis = j[0];
+            e.dir  = j[1] == '+' ? 1 : -1;
+            e.kind = j.size() > 2 ? JogEvent::Kind::Hold : JogEvent::Kind::Tap;
+        }
+        return e;
+    }
+    std::vector<std::string>                jogs;
+    int                                     idle_nexts = 0;
+    std::function<void(const std::string&)> on_jog;
+    bool                                    warned_of(const std::string& phrase) const {
         for (auto& l : warned) {
             if (contains(l, phrase)) {
                 return true;
@@ -411,55 +500,7 @@ public:
         }
         return false;
     }
-    bool        rotate = true;  // the screen always turns the tube in the cut; a test may not
-    bool        rotation_on() override { return rotate; }
-    double      ask_number(const std::string& prompt) override { return std::stod(next(prompt)); }
-    bool        confirm(const std::string& prompt) override { return next(prompt) == "y"; }
-    // "<prev>" stands for the keypad's Prev button.
-    double ask_value(const std::string& prompt, double initial, bool can_go_back) override {
-        initials.push_back(initial);
-        std::string a = next(prompt);
-        if (a == "<prev>") {
-            CHECK(can_go_back);
-            throw GoBack {};
-        }
-        return std::stod(a);
-    }
-    std::vector<double> initials;
-    // OK / Return: choose() takes "ok" / "return" from the answers; while offered, poll_choice()
-    // takes the next of `choices` at each look ("wait": nothing pressed yet). What each step's
-    // two buttons say is kept in `buttons` as "ok | back".
-    Choice choose(const std::string& prompt, const Labels& labels) override {
-        buttons.push_back(labels.ok + " | " + labels.back);
-        return next(prompt) == "ok" ? Choice::Ok : Choice::Return;
-    }
-    Choice choose_or_settings(const std::string& prompt, const Labels& labels) override {
-        buttons.push_back(labels.ok + " | " + labels.back);
-        std::string a = next(prompt);
-        return a == "ok" ? Choice::Ok : a == "settings" ? Choice::Settings : Choice::Return;
-    }
-    void   offer(const std::string& prompt, const Labels& labels) override {
-        buttons.push_back(labels.ok + " | " + labels.back);
-        asked.push_back(prompt);
-        offered++;
-    }
-    std::vector<std::string> buttons;
-    Choice poll_choice() override {
-        if (choices.empty()) {
-            return Choice::None;
-        }
-        std::string c = choices.front();
-        choices.erase(choices.begin());
-        if (on_poll_choice) {
-            on_poll_choice(c);
-        }
-        return c == "ok" ? Choice::Ok : c == "return" ? Choice::Return : c == "end" ? Choice::End : Choice::None;
-    }
-    void                                    withdraw() override { withdrawn++; }
-    std::vector<std::string>                choices;
-    std::function<void(const std::string&)> on_poll_choice;
-    int                                     offered = 0, withdrawn = 0;
-    bool        heard(const std::string& phrase) const {
+    bool heard(const std::string& phrase) const {
         for (auto& l : said) {
             if (contains(l, phrase)) {
                 return true;
@@ -467,7 +508,8 @@ public:
         }
         return false;
     }
-    std::vector<std::string>                answers, said, asked;
+    std::vector<Refusal>                    refused;
+    std::vector<std::string>                answers, said, asked, warned;
     std::function<void(const std::string&)> on_ask;
 
 private:
@@ -476,7 +518,7 @@ private:
         if (on_ask) {
             on_ask(prompt);
         }
-        if (answers.empty()) {
+        if (abort || answers.empty()) {
             throw Quit {};
         }
         std::string a = answers.front();
@@ -485,8 +527,15 @@ private:
     }
 };
 
-// depth step 1, cut feed 60, Y toward tube +1, Z toward A +1, jog/return 120, Z search 250, tube 60 rpm
-static const CutSettings SETTINGS = { 1.0, 60, 1, 1, 120, 250, 60 };
+// at most 1 mm a cut, cut feed 60, Y toward the tube +1, Z toward A +1, moves 120 (480 when
+// held), Y travel 100, Z travel 250, tube 60 rev/min
+static const CutSettings SETTINGS = { 1.0, 60, 1, 1, 120, 480, 100, 250, 60 };
+
+// Step 1: hold up for a few looks (about 6 mm toward the tube); Step 2: hold left for about 30 mm.
+static const std::vector<std::string> POSITION = { "Y+hold", "wait", "wait", "wait", "wait", "release", "next",
+                                                   "Z+hold", "wait", "wait", "wait", "wait", "wait", "wait", "wait", "wait",
+                                                   "wait",   "wait", "wait", "wait", "wait", "wait", "wait", "wait", "wait",
+                                                   "wait",   "wait", "wait", "wait", "wait", "wait", "wait", "release", "next" };
 
 struct SessionRig {
     TestClock     clock;
@@ -495,17 +544,11 @@ struct SessionRig {
     Machine       machine;
     Script        ui;
     Session       session;
-    SessionRig(std::vector<std::string> answers, std::vector<std::string> choices = {}) :
-        board("", false, 2), link(board, clock), machine(link, clock, 0, 0.2, 0), ui(std::move(answers)), session(machine, SETTINGS, ui) {
-        ui.choices       = std::move(choices);
-        board.switch_a_z = 180;  // switch A sits 180 mm along the tube from the start corner
+    SessionRig(std::vector<std::string> answers, std::vector<std::string> jogs = POSITION, CutSettings settings = SETTINGS) :
+        board("", false, 2), link(board, clock), machine(link, clock, 0, 0.2, 0), ui(std::move(answers)), session(machine, settings, ui) {
+        ui.jogs          = std::move(jogs);
+        board.switch_a_z = 180;  // switch A sits 180 mm along the tube from the origin
         link.drain(0.02, 0.5, 0.05);
-        // the length measurement: each look at the controller finds the tool 10 mm further
-        ui.on_poll_choice = [this](const std::string&) {
-            if (board.state == "Jog") {
-                board.pos[2] += 10;
-            }
-        };
     }
     std::vector<std::string> lines_with(const std::string& part) {
         std::vector<std::string> v;
@@ -518,105 +561,19 @@ struct SessionRig {
     }
 };
 
-TEST(test_cut_moves_turn_the_tube_while_cutting_the_length_at_the_depth) {
-    auto g = cut_gcode(3.0, 0.0, 60.0, SETTINGS);
-    // 60 mm at 60 mm/min = 1 minute, 60 turns in that minute: feed sqrt(60^2 + 60^2) per minute
-    // 2 mm back from the depth (not to Y 0, next to switch B), back to the start, in again, cut
-    std::vector<std::string> want = { "G21 G90", "G1 Y1.000 F60.0", "G1 Z0.000 F60.0", "G1 Y3.000 F60.0",
-                                      "G91",     "G1 X60.000 Z60.000 F84.9", "G90" };
-    CHECK_EQ(g.size(), want.size());
-    for (size_t i = 0; i < want.size(); i++) {
-        CHECK_EQ(g[i], want[i]);
-    }
-}
-
-TEST(test_each_round_steps_further_until_ok_then_the_length_then_the_cut_then_back) {
-    // home; step 1 mm; depth: Return, Return, OK; length: nothing pressed twice, then OK
-    SessionRig r({ "y", "1", "return", "return", "ok", "60", "60", "ok" }, { "wait", "wait", "ok" });
-    CutResult  res = r.session.run();
-    CHECK(r.board.homed);
-    CHECK_EQ(res.rounds, 3);
-    CHECK_NEAR(res.depth_mm, 3.0, 1e-9);
-    auto steps = r.lines_with("G1 Y");
-    CHECK(contains(steps.at(1), "G1 Y1.000"));  // after the move to the corner: 1, 2, 3 mm
-    CHECK(contains(steps.at(2), "G1 Y2.000"));
-    CHECK(contains(steps.at(3), "G1 Y3.000"));
-    CHECK_NEAR(res.length_mm, 30.0, 1e-9);  // three looks at 10 mm each before OK
-    CHECK(res.cut);
-    CHECK_EQ(r.lines_with("G1 X").size(), size_t(1));  // the cut turns the tube
-    CHECK(contains(r.lines_with("G1 X").at(0), "Z30.000"));
-    CHECK_EQ(r.board.executed.back(), std::string("G1 Z0.000 F120.0"));  // back at the start corner
-    CHECK(r.ui.heard("Finished: depth 3.000 mm (3 rounds), length 30.0 mm."));
-}
-
-TEST(test_each_step_names_its_buttons_for_what_they_do) {
-    // 2026-11-27: "Deeper" rather than "Return" for one step further, and so on
-    SessionRig r({ "y", "1", "return", "ok", "60", "60", "ok" }, { "wait", "ok" });
-    r.session.run();
-    std::vector<std::string> want = { "Depth OK | Deeper", "Depth OK | Deeper", "Stop here | Measure again", "Start cut | Change" };
-    CHECK(r.ui.buttons == want);
-}
-
-TEST(test_return_during_the_length_goes_back_to_its_start_and_measures_again) {
-    SessionRig r({ "y", "1", "ok", "60", "60", "ok" }, { "wait", "return", "wait", "ok" });
-    CutResult  res = r.session.run();
-    CHECK_EQ(r.lines_with("$J=G90").size(), size_t(2));        // measured twice
-    CHECK(!r.lines_with("G1 Z0.000 F120.0").empty());          // back to the start in between
-    CHECK_NEAR(res.length_mm, 20.0, 1e-9);                     // the second measurement
-}
-
-TEST(test_the_length_measurement_stops_at_the_far_end_it_is_given) {
-    // after Locate the screen passes the measured C-to-A length as the farthest point
-    CutSettings located = SETTINGS;
-    located.z_search_mm = 30;
-    SessionRig r({ "y", "1", "ok", "60", "60", "ok" }, { "wait", "wait", "wait", "wait", "wait" });
-    Session    s(r.machine, located, r.ui);
-    r.ui.on_poll_choice = [&](const std::string&) {
-        if (r.board.state == "Jog") {
-            r.board.pos[2] += 10;
-            if (r.board.pos[2] >= 30) {  // the jog reaches its end and stops
-                r.board.pos[2] = 30;
-                r.board.state  = "Idle";
-            }
-        }
-    };
-    CutResult res = s.run();
-    CHECK(contains(r.lines_with("$J=G90").at(0), "Z30.0000"));
-    CHECK_NEAR(res.length_mm, 29.0, 1e-9);  // the far end counts as switch A: the cut stops 1 mm short
-    CHECK(contains(r.lines_with("G1 X").at(0), "Z29.000"));
-    CHECK(r.ui.warned.empty());
-}
-
-TEST(test_the_machine_waits_for_the_cutting_values_before_cutting) {
-    // length OK, then: speed 120, feed 30, Return (change), speed 90, feed 30, OK
-    SessionRig r({ "y", "1", "ok", "120", "30", "return", "90", "30", "ok" }, { "ok" });
-    CutResult  res = r.session.run();
-    CHECK_NEAR(res.tube_rpm, 90.0, 1e-9);
-    CHECK_NEAR(res.cut_feed_mm_per_min, 30.0, 1e-9);
-    CHECK_EQ(r.ui.initials.at(1), 60.0);  // the speed starts from config.yaml's value (0 is the step)
-    CHECK_EQ(r.ui.initials.at(3), 120.0); // asked again: shows what was typed
-    // 10 mm at 30 mm/min = 1/3 min, at 90 rev/min = 30 turns
-    CHECK(contains(r.lines_with("G1 X").at(0), "X30.000 Z10.000"));
-}
-
-TEST(test_the_x_test_run_is_one_jog_short_enough_for_fluidnc_and_is_refused_in_alarm) {
-    Rig r;
-    r.lathe.spin(30);
-    // At most 1000 turns: one jog of 100000 turns crawled and could not be stopped (2026-11-27)
-    CHECK_EQ(r.board.executed.back(), std::string("$J=G91 G21 X1000.0000 F30"));
-    r.lathe.jog_cancel();
-    r.lathe.spin(10, -1);  // the X test runs it backward too
-    CHECK_EQ(r.board.executed.back(), std::string("$J=G91 G21 X-1000.0000 F10"));
-    r.lathe.jog_cancel();
-    CHECK_EQ(r.lathe.status().state, std::string("Idle"));
-
-    Rig locked(true);  // start-up alarm: the tube may not turn before homing
-    CHECK(contains(expect_throw<MachineError>([&] { locked.lathe.spin(30); }), "alarm"));
-}
-
 static double gword(const std::string& line, char letter) {
     size_t i = line.find(std::string(" ") + letter);
     return i == std::string::npos ? 0 : std::atof(line.c_str() + i + 2);
+}
+
+TEST(test_a_cut_goes_in_travels_the_length_while_the_tube_turns_and_comes_back) {
+    auto g = pass_gcode(8.0, 12.5, 0.0, 60.0, SETTINGS);
+    // 60 mm at 60 mm/min = 1 minute, 60 turns in that minute: feed sqrt(60^2 + 60^2) per minute
+    std::vector<std::string> want = { "G21 G90", "G1 Y8.000 F120.0", "G1 Z0.000 F120.0", "G1 Y12.500 F60.0", "G91",
+                                      "G1 X60.000 Z60.000 F84.9", "G90", "G1 Y8.000 F120.0", "G1 Z0.000 F120.0" };
+    CHECK(g == want);
+    // a far end on the other side of the start: the length runs the other way
+    CHECK_EQ(pass_gcode(8.0, 12.5, 60.0, 0.0, SETTINGS).at(5), std::string("G1 X60.000 Z-60.000 F84.9"));
 }
 
 TEST(test_a_cut_of_more_than_1000_turns_is_sent_as_equal_moves_that_add_up) {
@@ -624,20 +581,19 @@ TEST(test_a_cut_of_more_than_1000_turns_is_sent_as_equal_moves_that_add_up) {
     slow.cut_feed_mm_per_min = 2.0;
     slow.tube_rpm            = 200.0;
     // 50 mm at 2 mm/min = 25 minutes, at 200 rev/min = 5000 turns: five moves of 1000 turns
-    auto g = cut_gcode(3.0, 0.0, 50.0, slow);
+    auto g = pass_gcode(1.0, 3.0, 0.0, 50.0, slow);
     CHECK_EQ(g.at(4), std::string("G91"));
-    CHECK_EQ(g.back(), std::string("G90"));
-    CHECK_EQ(g.size(), size_t(4 + 1 + 5 + 1));
+    CHECK_EQ(g.size(), size_t(4 + 1 + 5 + 1 + 2));
     for (size_t i = 5; i < 10; i++) {
         CHECK_EQ(g[i], std::string("G1 X1000.000 Z10.000 F200.0"));
     }
+    CHECK_EQ(g.at(10), std::string("G90"));
 
     // 10.001 mm at 1 mm/min and 150 rev/min = 1500.15 turns: two moves, to the thousandth
     slow.cut_feed_mm_per_min = 1.0;
     slow.tube_rpm            = 150.0;
     for (int dir : { 1, -1 }) {
-        slow.z_cut_direction = dir;
-        auto   h             = cut_gcode(3.0, 0.0, 10.001, slow);
+        auto   h = pass_gcode(1.0, 3.0, 0.0, dir * 10.001, slow);
         double x = 0, z = 0;
         int    moves = 0;
         for (auto& l : h) {
@@ -654,176 +610,380 @@ TEST(test_a_cut_of_more_than_1000_turns_is_sent_as_equal_moves_that_add_up) {
     }
 }
 
-TEST(test_with_the_third_axis_off_the_cut_runs_without_turning_the_tube) {
+TEST(test_with_the_tube_not_turning_the_cut_only_travels_the_length) {
     CutSettings off = SETTINGS;
     off.rotate      = false;
-    auto g = cut_gcode(3.0, 0.0, 60.0, off);
-    CHECK_EQ(g.at(5), std::string("G1 Z60.000 F60.0"));
-    // a shallow depth backs off half of it, never to 0
-    CHECK_EQ(cut_gcode(1.0, 0.0, 60.0, off).at(1), std::string("G1 Y0.500 F60.0"));
-
-    SessionRig r({ "y", "1", "ok", "60", "60", "ok" }, { "ok" });
-    r.ui.rotate   = false;
-    CutResult res = r.session.run();
-    CHECK(res.cut);
-    CHECK(r.lines_with("G1 X").empty());
+    CHECK_EQ(pass_gcode(8.0, 12.5, 0.0, 60.0, off).at(5), std::string("G1 Z60.000 F60.0"));
 }
 
-TEST(test_settings_on_the_depth_question_change_the_step_and_the_speed) {
-    // round 1 (1 mm): Settings -> step 0.5, speed 30; then Return twice, OK: 1 + 0.5 + 0.5 = 2 mm
-    SessionRig r({ "y", "1", "settings", "0.5", "30", "return", "return", "ok", "60", "60", "ok" }, { "ok" });
-    CutResult  res = r.session.run();
-    CHECK_EQ(res.rounds, 3);
-    CHECK_NEAR(res.depth_mm, 2.0, 1e-9);
-    auto steps = r.lines_with("G1 Y");
-    CHECK(contains(steps.at(2), "G1 Y1.500 F30.0"));            // the new step at the new speed
-    CHECK(contains(r.lines_with("$J=G90").at(0), "F30"));       // the length measurement too
-    CHECK(r.ui.heard("Step 0.500 mm, speed 30 mm/min."));
+TEST(test_calibration_finds_b_then_c_then_a_and_goes_back_to_the_origin) {
+    SessionRig r({});
+    double     a = calibrate(r.machine, SETTINGS, r.ui);
+    CHECK((r.board.homings == std::vector<std::string> { "$HY", "$HZ" }));  // B, then C
+    // A: along the tube as far as Z may go, a probing move that stops at the switch
+    CHECK(!r.lines_with("G38.2 Z250.000 F120.0").empty());
+    CHECK_NEAR(a, 180.0, 1e-9);
+    // back to the origin, Z first, faster
+    auto n = r.board.executed.size();
+    CHECK_EQ(r.board.executed[n - 2], std::string("G1 Z0.000 F480.0"));
+    CHECK_EQ(r.board.executed[n - 1], std::string("G1 Y0.000 F480.0"));
+    CHECK(!r.machine.needs_homing);
+    std::vector<int> axes;
+    for (auto& v : r.ui.views) {
+        CHECK(v.step == JobView::Step::Calibrating);
+        axes.push_back(v.axes_done);
+    }
+    CHECK((axes == std::vector<int> { 0, 1, 2, 3 }));
+    CHECK_NEAR(r.ui.views.back().length_mm, 180.0, 1e-9);  // the screen learns where A is
 }
 
-TEST(test_switch_a_ends_the_length_there_and_the_cut_follows) {
-    SessionRig r({ "y", "1", "ok", "60", "60", "ok" }, { "wait", "wait", "wait" });
-    r.ui.on_poll_choice = [&](const std::string&) {
-        if (r.board.state == "Jog") {
-            r.board.pos[2] += 10;
-            if (r.board.pos[2] >= 20) {  // switch A: FluidNC stops with alarm 18 (probe_hard_limit)
-                r.board.state = "Alarm";
-                r.board.say("ALARM:18");
-            }
-        }
-    };
-    CutResult res = r.session.run();
-    CHECK_NEAR(res.length_mm, 19.0, 1e-9);  // 1 mm short of where A was touched
-    CHECK(r.ui.heard("The length ends at switch A: 20.0 mm. The cut stops 1.0 mm before it: 19.0 mm."));
-    CHECK_EQ(r.board.homings.size(), size_t(2));  // homed again before cutting
-    CHECK(res.cut);
-    CHECK(contains(r.lines_with("G1 X").at(0), "Z19.000"));
-    CHECK(r.ui.warned.empty());  // switch A here is planned: no warning, no beep
-}
-
-TEST(test_without_an_alarm_number_switch_a_is_known_by_its_input) {
-    SessionRig r({ "y", "1", "ok", "60", "60", "ok" }, { "wait", "wait", "wait" });
-    r.ui.on_poll_choice = [&](const std::string&) {
-        if (r.board.state == "Jog") {
-            r.board.pos[2] += 10;
-            if (r.board.pos[2] >= 20) {
-                r.board.state = "Alarm";  // the ALARM line was lost; A is still pressed
-                r.board.press('P');
-            }
-        }
-    };
-    r.board.on_poll = [&](int) {
-        if (r.board.homings.size() == 2) {
-            r.board.release('P');  // homing moved the tool off switch A
-        }
-    };
-    CutResult res = r.session.run();
-    CHECK(res.cut);
-    CHECK(r.ui.warned.empty());
-}
-
-TEST(test_another_switch_during_the_length_is_a_stop_not_the_end_of_the_length) {
-    SessionRig r({ "y", "1", "ok", "60", "60", "ok" }, { "wait", "wait", "wait" });
-    r.ui.on_poll_choice = [&](const std::string&) {
-        if (r.board.state == "Jog") {
-            r.board.pos[2] += 10;
-            if (r.board.pos[2] >= 20) {  // switch C (hard limit), not A
-                r.board.press('Z');
-                r.board.alarm(1);
-            }
-        }
-    };
-    std::string what = expect_throw<Stopped>([&] { r.session.run(); });
-    CHECK(contains(what, "The length measurement was stopped: alarm 1"));
-    CHECK(contains(what, "Pressed now: switch C."));
-    CHECK(r.lines_with("G1 X").empty());  // nothing was cut
+TEST(test_a_calibration_that_never_touches_switch_a_is_a_stop) {
+    SessionRig r({});
+    r.board.switch_a_z = 1e9;  // beyond Z's travel
+    expect_throw<Stopped>([&] { calibrate(r.machine, SETTINGS, r.ui); });
     CHECK(r.machine.needs_homing);
 }
 
-TEST(test_each_tube_starts_by_asking_the_step_shown_with_the_one_used_last) {
-    // the step offered first is config.yaml's (1 mm); 0 and 20 are refused; 0.25 is taken
-    SessionRig r({ "y", "0", "20", "0.25", "return", "ok", "60", "60", "ok" }, { "ok" });
-    CutResult  res = r.session.run();
-    CHECK_EQ(r.ui.initials.at(0), 1.0);
-    CHECK(contains(r.ui.asked.at(1), "Step per round toward the tube"));
-    CHECK(r.ui.heard("The step must be from 0.01 to 10 mm."));
-    CHECK_EQ(res.rounds, 2);
-    CHECK_NEAR(res.depth_mm, 0.5, 1e-9);
-    auto steps = r.lines_with("G1 Y");
-    CHECK(contains(steps.at(1), "G1 Y0.250"));
-    CHECK(contains(steps.at(2), "G1 Y0.500"));
-    CHECK_NEAR(r.session.depth_step(), 0.25, 1e-12);  // what the screen keeps for the next tube
-
-    // the next tube: the screen passes the step used last as the first value shown
-    CutSettings next = SETTINGS;
-    next.depth_step_mm = r.session.depth_step();
-    SessionRig r2({ "0.25", "ok", "60", "60", "ok" }, { "ok" });
-    r2.machine.home();
-    Session s2(r2.machine, next, r2.ui);
-    s2.run();
-    CHECK_EQ(r2.ui.initials.at(0), 0.25);
+TEST(test_a_switch_on_the_way_back_from_calibrating_is_a_warning_and_a_is_kept) {
+    SessionRig r({});
+    bool       tripped = false;
+    r.board.on_poll    = [&](int) {
+        if (!tripped && !r.board.executed.empty() && r.board.executed.back() == "G1 Z0.000 F480.0") {
+            tripped = true;
+            r.board.press('Z');
+            r.board.alarm(1);
+        }
+    };
+    double a = calibrate(r.machine, SETTINGS, r.ui);
+    CHECK(tripped);
+    CHECK_NEAR(a, 180.0, 1e-9);
+    CHECK(r.ui.warned_of("on the way back to the origin"));
+    CHECK(r.machine.needs_homing);  // so the next job calibrates first
 }
 
-TEST(test_ending_the_session_during_the_length_stops_the_tool) {
-    SessionRig r({ "y", "1", "ok" }, { "wait", "end" });
-    bool       quit = false;
+TEST(test_calibration_after_a_stop_recovers_the_controller_first) {
+    Rig r(true);  // the start-up alarm
+    r.board.switch_a_z = 120;
+    Script ui({});
+    calibrate(r.lathe, SETTINGS, ui);
+    CHECK((r.board.homings == std::vector<std::string> { "$HY", "$HZ" }));
+    CHECK(!r.lathe.needs_homing);
+}
+
+TEST(test_calibration_with_the_stop_switch_pressed_moves_nothing) {
+    SessionRig r({});
+    r.board.press('E');
+    CHECK(contains(expect_throw<MachineError>([&] { calibrate(r.machine, SETTINGS, r.ui); }), "stop switch"));
+    CHECK(r.board.homings.empty());
+}
+
+TEST(test_a_calibration_that_cannot_find_its_switch_is_a_stop) {
+    SessionRig r({});
+    r.board.homing_fails = true;
+    expect_throw<Stopped>([&] { calibrate(r.machine, SETTINGS, r.ui); });
+    CHECK(r.machine.needs_homing);
+}
+
+TEST(test_a_whole_job_positions_cuts_until_the_blade_touches_then_cuts_to_the_diameter) {
+    // Step 3 0.5 mm, Step 4 no; Step 3 0.5 mm more, Step 4 yes; Step 5 20 to 19 mm; Step 6 yes
+    SessionRig r({ "0.5", "n", "0.5", "y", "20/19", "y" });
+    CutResult  res = r.session.run();
+    CHECK((r.board.homings == std::vector<std::string> { "$HY", "$HZ" }));  // calibrated first
+    CHECK(res.done);
+    CHECK_EQ(res.cuts, 3);
+    CHECK_NEAR(res.depth_mm, 1.5, 1e-9);  // 0.5, 1.0, then 0.5 on the radius for 1 mm off the diameter
+    CHECK_NEAR(res.target_od, 19.0, 1e-9);
+    auto in = r.lines_with(" F60.0");  // the moves in to the depth (at the cut feed)
+    std::vector<double> ys;
+    for (auto& l : in) {
+        if (l.rfind("G1 Y", 0) == 0) {
+            ys.push_back(gword(l, 'Y'));
+        }
+    }
+    CHECK_EQ(ys.size(), size_t(3));
+    CHECK_NEAR(ys[1] - ys[0], 0.5, 1e-6);
+    CHECK_NEAR(ys[2] - ys[1], 0.5, 1e-6);
+    CHECK(ys[0] > 1.0);  // Step 1 moved the blade toward the tube
+    CHECK_EQ(r.lines_with("G1 X").size(), size_t(3));  // every cut turns the tube
+    CHECK_NEAR(gword(r.lines_with("G1 X").at(0), 'Z'), res.length_mm, 1e-6);
+    CHECK(res.length_mm > 10);
+    CHECK_EQ(r.board.executed.back(), std::string("G1 Z0.000 F120.0"));  // back at the origin
+    CHECK(r.ui.refused.empty());
+    CHECK(r.ui.warned.empty());
+}
+
+TEST(test_the_job_tells_the_screen_each_step_with_its_number) {
+    SessionRig r({ "0.5", "y", "20/19", "y" });
+    r.session.run();
+    using S = JobView::Step;
+    std::vector<std::pair<S, int>> want = { { S::Calibrating, 0 }, { S::Calibrating, 0 }, { S::Calibrating, 0 }, { S::Calibrating, 0 },
+                                            { S::Position, 1 },    { S::Length, 2 },      { S::Depth, 3 },       { S::Cutting, 3 },
+                                            { S::Contact, 4 },     { S::Diameters, 5 },   { S::Cutting, 5 },     { S::Result, 6 },
+                                            { S::Back, 0 } };
+    std::vector<std::pair<S, int>> got;
+    for (auto& v : r.ui.views) {
+        got.push_back({ v.step, v.number });
+    }
+    CHECK(got == want);
+    const JobView& cut = r.ui.views[7];
+    CHECK_NEAR(cut.depth_mm, 0.5, 1e-9);
+    CHECK_NEAR(cut.pass_mm, 0.5, 1e-9);
+    CHECK_EQ(cut.pass, 1);
+    CHECK_EQ(cut.passes, 1);
+    CHECK_NEAR(cut.length_mm, std::fabs(cut.z_end - cut.z_start), 1e-9);
+    CHECK_NEAR(cut.tube_rpm, 60.0, 1e-9);
+    CHECK_NEAR(cut.feed, 60.0, 1e-9);
+    const JobView& result = r.ui.views[11];
+    CHECK_NEAR(result.current_od, 20.0, 1e-9);
+    CHECK_NEAR(result.target_od, 19.0, 1e-9);
+}
+
+TEST(test_step_3_refuses_too_little_and_more_than_one_cut) {
+    SessionRig r({ "0", "1.5", "0.5", "y", "20/19", "y" });
+    r.session.run();
+    CHECK((r.ui.refused == std::vector<Refusal> { Refusal::TooSmall, Refusal::MoreThanOneCut }));
+    CHECK(r.ui.heard("At most 1.00 mm in one cut."));
+    CHECK_EQ(r.session.result.cuts, 2);
+}
+
+TEST(test_a_cut_beyond_the_travel_of_y_is_refused) {
+    CutSettings short_y = SETTINGS;
+    short_y.y_travel_mm = 1.8;  // Step 1 taps the blade 1 mm toward the tube: 0.8 mm of room left
+    std::vector<std::string> taps;
+    for (int i = 0; i < 10; i++) {
+        taps.push_back("Y+");
+    }
+    taps.push_back("next");
+    for (int i = 0; i < 20; i++) {
+        taps.push_back("Z+");
+    }
+    taps.push_back("next");
+    SessionRig r({ "0.5", "n", "0.5", "0.2", "y", "20/19", "20/19.8", "y" }, taps, short_y);
+    r.session.run();
+    // the second 0.5 mm would pass the end of Y; then 1 mm off the diameter would too
+    CHECK((r.ui.refused == std::vector<Refusal> { Refusal::NoRoom, Refusal::NoRoom }));
+    CHECK(r.ui.heard("Too deep: the blade can go only"));
+    CHECK_EQ(r.session.result.cuts, 3);
+}
+
+TEST(test_step_5_refuses_a_target_not_smaller_and_splits_a_deep_cut) {
+    SessionRig r({ "0.5", "y", "20/20", "/19", "20/17", "y" });
+    CutResult  res = r.session.run();
+    CHECK((r.ui.refused == std::vector<Refusal> { Refusal::TargetNotSmaller, Refusal::Missing }));
+    // 3 mm off the diameter = 1.5 mm on the radius, at most 1 mm a cut: two cuts of 0.75 mm
+    std::vector<JobView> cuts;
+    for (auto& v : r.ui.views) {
+        if (v.step == JobView::Step::Cutting && v.number == 5) {
+            cuts.push_back(v);
+        }
+    }
+    CHECK_EQ(cuts.size(), size_t(2));
+    CHECK_EQ(cuts[0].pass, 1);
+    CHECK_EQ(cuts[1].pass, 2);
+    CHECK_EQ(cuts[1].passes, 2);
+    CHECK_NEAR(cuts[0].pass_mm, 0.75, 1e-9);
+    CHECK_NEAR(cuts[1].depth_mm, 2.0, 1e-9);
+    CHECK_NEAR(res.depth_mm, 2.0, 1e-9);
+}
+
+TEST(test_no_at_step_6_measures_again_with_both_values_shown) {
+    SessionRig r({ "0.5", "y", "20/19", "n", "19.2/19", "y" });
+    CutResult  res = r.session.run();
+    CHECK_EQ(r.ui.shown.size(), size_t(2));
+    CHECK(std::isnan(r.ui.shown[0].first) && std::isnan(r.ui.shown[0].second));  // empty the first time
+    CHECK_NEAR(r.ui.shown[1].first, 20.0, 1e-9);                                   // as typed before
+    CHECK_NEAR(r.ui.shown[1].second, 19.0, 1e-9);
+    CHECK_NEAR(res.depth_mm, 0.5 + 0.5 + 0.1, 1e-9);
+    CHECK_EQ(res.cuts, 3);
+}
+
+TEST(test_taps_move_small_steps_and_holding_moves_until_let_go) {
+    SessionRig r({});
+    calibrate(r.machine, SETTINGS, r.ui);
+    // up twice, down once, a left tap (not this step's axis), then hold up for a while
+    r.ui.jogs = { "Y+", "Y+", "Y-", "Z+", "Y+hold", "wait", "wait", "wait", "release", "next" };
+    arrows(r.machine, SETTINGS, r.ui, "Y");
+    auto j = r.lines_with("$J=");
+    CHECK_EQ(j.size(), size_t(4));
+    CHECK_EQ(j[0], std::string("$J=G91 Y0.1000 F120"));
+    CHECK_EQ(j[1], std::string("$J=G91 Y0.1000 F120"));
+    CHECK_EQ(j[2], std::string("$J=G91 Y-0.1000 F120"));
+    CHECK_EQ(j[3], std::string("$J=G90 G21 Y100.0000 F120"));  // held: toward the end of Y, until let go
+    CHECK(r.board.cancels >= 1);
+    CHECK_NEAR(r.board.pos[2], 0.0, 1e-9);  // Z did not move
+    CHECK(r.board.pos[1] > 1.0 && r.board.pos[1] < 10.0);
+    CHECK_EQ(r.board.state, std::string("Idle"));
+}
+
+TEST(test_holding_away_from_the_tube_speeds_up_but_never_toward_it) {
+    SessionRig r({});
+    calibrate(r.machine, SETTINGS, r.ui);
+    r.board.jog_step = 0.1;
+    std::vector<std::string> jogs = { "Y+hold" };
+    for (int i = 0; i < 40; i++) {
+        jogs.push_back("wait");
+    }
+    jogs.push_back("release");
+    jogs.push_back("Y-hold");
+    for (int i = 0; i < 40; i++) {
+        jogs.push_back("wait");
+    }
+    jogs.push_back("release");
+    jogs.push_back("next");
+    r.ui.jogs = jogs;
+    arrows(r.machine, SETTINGS, r.ui, "Y");
+    auto j = r.lines_with("$J=G90");
+    CHECK_EQ(j.size(), size_t(3));
+    CHECK_EQ(j[0], std::string("$J=G90 G21 Y100.0000 F120"));  // toward the tube: slow all along
+    CHECK_EQ(j[1], std::string("$J=G90 G21 Y0.0000 F120"));    // away: slow at first,
+    CHECK_EQ(j[2], std::string("$J=G90 G21 Y0.0000 F480"));    // then faster
+}
+
+TEST(test_with_switch_a_known_the_arrows_of_step_2_stop_just_before_it) {
+    SessionRig r({ "0.5", "y", "20/19", "y" });
+    r.board.switch_a_z = 20;  // the long hold of Step 2 would reach it
+    CutResult res      = r.session.run();
+    CHECK((r.board.homings == std::vector<std::string> { "$HY", "$HZ" }));  // no stop, no second calibration
+    CHECK_NEAR(res.length_mm, 19.0, 1e-9);                                  // 1 mm short of A
+    CHECK(!r.lines_with("$J=G90 G21 Z19.0000").empty());                   // the hold went no farther
+    CHECK_NEAR(gword(r.lines_with("G1 X").at(0), 'Z'), 19.0, 1e-9);
+    CHECK(r.ui.warned.empty());
+}
+
+TEST(test_switch_a_touched_in_step_2_all_the_same_ends_the_length_just_before_it) {
+    SessionRig r({ "0.5", "y", "20/19", "y" });
+    // A is found at 180 by the calibration, then touched at 20 (as if steps had been lost)
+    r.ui.on_jog = [&](const std::string& j) {
+        if (j == "Z+hold") {
+            r.board.switch_a_z = 20;
+        }
+    };
+    CutResult res = r.session.run();
+    // calibrated at the start, and again after A (the stop lost the position)
+    CHECK((r.board.homings == std::vector<std::string> { "$HY", "$HZ", "$HY", "$HZ" }));
+    CHECK_NEAR(res.length_mm, 19.0, 1e-9);  // 1 mm short of A
+    CHECK(!r.lines_with("G1 Z19.000 F120.0").empty());  // back to just before A, then in to Step 1's Y
+    CHECK_NEAR(gword(r.lines_with("G1 X").at(0), 'Z'), 19.0, 1e-9);
+    CHECK(r.ui.warned.empty());  // planned: a message, no warning
+    CHECK(r.ui.heard("Switch A at Z 20.0"));
+}
+
+TEST(test_another_switch_in_step_2_is_a_stop_not_the_end_of_the_length) {
+    SessionRig r({ "0.5", "y" });
+    r.ui.on_jog = [&](const std::string& j) {
+        if (j == "wait" && r.board.pos[2] > 5) {
+            r.board.press('Y');
+            r.board.alarm(1);  // switch B (a hard limit), not A
+        }
+    };
+    expect_throw<Stopped>([&] { r.session.run(); });
+    CHECK_EQ(r.session.result.cuts, 0);
+}
+
+TEST(test_abort_ends_the_job_where_it_is) {
+    SessionRig r({ "0.5", "y" });
+    r.ui.on_ask = [&](const std::string& prompt) {
+        if (contains(prompt, "touching")) {
+            r.ui.abort = true;  // Abort on Step 4, confirmed
+        }
+    };
+    bool quit = false;
     try {
         r.session.run();
     } catch (const Quit&) {
         quit = true;
     }
     CHECK(quit);
-    CHECK_EQ(r.board.state, std::string("Idle"));  // the jog was cancelled
-    CHECK(r.lines_with("G1 X").empty());           // nothing was cut
+    CHECK_EQ(r.session.result.cuts, 1);
+    CHECK(r.lines_with("G1 Y0.000 F120.0").empty());  // not sent back to the origin (the job's way back)
 }
 
-TEST(test_a_switch_on_the_way_back_is_a_warning_and_the_session_ends_as_back) {
-    SessionRig r({ "y", "1", "ok", "60", "60", "ok" }, { "ok" });
-    r.board.intercept = [&](const std::string& line) {
-        if (line == "G1 Z0.000 F120.0" && !r.lines_with("G1 X").empty()) {
-            r.board.state = "Alarm";  // switch C touched before Z reached 0
-            r.board.press('Z');
-            r.board.say("ALARM:1");
-            return true;
+TEST(test_abort_while_an_arrow_is_held_stops_the_move) {
+    SessionRig r({});
+    calibrate(r.machine, SETTINGS, r.ui);
+    r.ui.jogs   = { "Y+hold", "wait", "wait", "wait", "wait" };
+    r.ui.on_jog = [&](const std::string&) {
+        if (r.ui.jogs.size() == 1) {
+            r.ui.abort = true;
         }
-        return false;
+    };
+    bool quit = false;
+    try {
+        arrows(r.machine, SETTINGS, r.ui, "Y");
+    } catch (const Quit&) {
+        quit = true;
+    }
+    CHECK(quit);
+    CHECK(r.board.cancels >= 1);
+    CHECK_EQ(r.board.state, std::string("Idle"));
+}
+
+TEST(test_a_switch_on_the_way_back_is_a_warning_and_the_job_is_still_done) {
+    SessionRig r({ "0.5", "y", "20/19", "y" });
+    bool       tripped = false;
+    r.board.on_poll    = [&](int) {
+        // during the way back (its first move: out to Y 0; a cut only goes out to Step 1's Y - 2 mm)
+        if (!tripped && !r.board.executed.empty() && r.board.executed.back() == "G1 Y0.000 F120.0") {
+            tripped = true;
+            r.board.press('Z');
+            r.board.alarm(1);
+        }
     };
     CutResult res = r.session.run();
-    CHECK(res.cut);
-    CHECK_EQ(r.ui.warned.size(), size_t(1));
-    CHECK(r.ui.warned_of("On the way back to the start corner"));
-    CHECK(r.ui.warned_of("alarm 1"));
+    CHECK(tripped);
+    CHECK(res.done);
+    CHECK(r.ui.warned_of("On the way back to the origin"));
     CHECK(r.ui.warned_of("Pressed now: switch C."));
+    CHECK(r.machine.needs_homing);
 }
 
 TEST(test_a_stop_the_operator_made_is_a_message_not_a_warning) {
-    SessionRig r({ "y", "1", "ok", "60", "60", "ok" }, { "ok" });
-    r.ui.on_purpose   = true;  // e.g. Stop pressed on the status bar
-    r.board.intercept = [&](const std::string& line) {
-        if (line == "G1 Z0.000 F120.0" && !r.lines_with("G1 X").empty()) {
-            r.board.alarm(3);
-            return true;
+    SessionRig r({ "0.5", "y", "20/19", "y" });
+    r.ui.on_purpose = true;
+    bool tripped    = false;
+    r.board.on_poll = [&](int) {
+        if (!tripped && !r.board.executed.empty() && r.board.executed.back() == "G1 Y0.000 F120.0") {
+            tripped = true;
+            r.board.alarm(1);
         }
-        return false;
     };
     r.session.run();
+    CHECK(tripped);
     CHECK(r.ui.warned.empty());
-    CHECK(r.ui.heard("On the way back to the start corner"));
+    CHECK(r.ui.heard("On the way back to the origin"));
 }
 
-TEST(test_a_failed_homing_is_a_warning_and_may_be_tried_again) {
-    // homing fails (switch not found), the operator declines to try again
-    SessionRig r({ "y", "n" });
-    r.board.homing_fails = true;
-    bool quit            = false;
-    try {
-        r.session.run();
-    } catch (const Quit&) {
-        quit = true;
-    }
-    CHECK(quit);
-    CHECK(r.ui.warned_of("alarm 9"));
-    CHECK(contains(r.ui.asked.back(), "Try again?"));
+TEST(test_a_job_on_a_calibrated_machine_does_not_calibrate_again) {
+    SessionRig r({ "0.5", "y", "20/19", "y" });
+    calibrate(r.machine, SETTINGS, r.ui);
+    r.session.run();
+    CHECK_EQ(r.board.homings.size(), size_t(2));
+}
+
+TEST(test_the_manual_page_calibrates_first_then_follows_the_arrows) {
+    SessionRig r({});
+    r.ui.jogs = { "Z+", "Y+", "next" };
+    manual_moves(r.machine, SETTINGS, r.ui);
+    CHECK((r.board.homings == std::vector<std::string> { "$HY", "$HZ" }));
+    auto j = r.lines_with("$J=");
+    CHECK_EQ(j.size(), size_t(2));
+    CHECK_EQ(j[0], std::string("$J=G91 Z1.0000 F120"));
+    CHECK_EQ(j[1], std::string("$J=G91 Y0.1000 F120"));
+}
+
+TEST(test_the_x_test_run_is_one_jog_short_enough_for_fluidnc_and_is_refused_in_alarm) {
+    Rig r;
+    r.lathe.spin(30);
+    // At most 1000 turns: one jog of 100000 turns crawled and could not be stopped (2026-11-27)
+    CHECK_EQ(r.board.executed.back(), std::string("$J=G91 G21 X1000.0000 F30"));
+    r.lathe.jog_cancel();
+    r.lathe.spin(10, -1);  // the X test runs it backward too
+    CHECK_EQ(r.board.executed.back(), std::string("$J=G91 G21 X-1000.0000 F10"));
+    r.lathe.jog_cancel();
+    CHECK_EQ(r.lathe.status().state, std::string("Idle"));
+
+    Rig locked(true);  // start-up alarm: the tube may not turn before homing
+    CHECK(contains(expect_throw<MachineError>([&] { locked.lathe.spin(30); }), "alarm"));
 }
 
 TEST(test_the_pressed_switches_are_named_from_the_inputs) {
@@ -848,104 +1008,29 @@ TEST(test_the_newest_alarm_after_a_mark_is_found) {
     CHECK_EQ(r.lathe.last_alarm(r.lathe.link.unsolicited.size()), -1);  // nothing newer
 }
 
-TEST(test_declining_to_home_ends_the_session_before_anything_moves) {
-    SessionRig r({ "n" });
-    bool       quit = false;
-    try {
-        r.session.run();
-    } catch (const Quit&) {
-        quit = true;
-    }
-    CHECK(quit);
-    CHECK(r.board.executed.empty() && !r.board.homed);
-}
-
-TEST(test_a_machine_homed_by_locate_is_not_homed_again_by_the_job) {
-    SessionRig r({ "1", "ok", "60", "60", "ok" }, { "ok" });
-    r.machine.home();
-    r.session.run();
-    for (auto& p : r.ui.asked) {
-        CHECK(!contains(p, "start corner now"));
-    }
-    CHECK_EQ(r.board.homings.size(), size_t(1));
-}
-
 TEST(test_settings_that_make_no_sense_are_refused) {
     CHECK(SETTINGS.problem().empty());
     CutSettings s = SETTINGS;
-    s.depth_step_mm = 0;
+    s.max_pass_mm = 0;
     CHECK(!s.problem().empty());
-    s = SETTINGS;
+    s             = SETTINGS;
+    s.max_pass_mm = 20;
+    CHECK(!s.problem().empty());
+    s                     = SETTINGS;
     s.cut_feed_mm_per_min = -1;
     CHECK(!s.problem().empty());
-    s = SETTINGS;
+    s                 = SETTINGS;
     s.z_cut_direction = 0;
     CHECK(!s.problem().empty());
-    s = SETTINGS;
+    s          = SETTINGS;
     s.tube_rpm = 0;
     CHECK(!s.problem().empty());
-    s = SETTINGS;
+    s                    = SETTINGS;
     s.switch_a_margin_mm = -1;
     CHECK(!s.problem().empty());
-}
-
-TEST(test_locating_homes_measures_c_to_a_and_goes_back_to_the_zero_point) {
-    SessionRig r({});
-    r.board.pos[1] = 40;  // somewhere in the middle before locating
-    r.board.pos[2] = 120;
-    double length  = locate(r.machine, SETTINGS, r.ui);
-    CHECK_NEAR(length, 180.0, 1e-9);                     // switch A sits 180 mm from C in the rig
-    CHECK_EQ(r.board.homings.size(), size_t(1));         // homed once: B, then C
-    CHECK_EQ(r.board.executed.size(), size_t(4));
-    CHECK_EQ(r.board.executed.at(0), std::string("G1 Y5.000 F120.0"));  // clear of switch B while Z travels
-    CHECK(contains(r.board.executed.at(1), "G38.2 Z250.000"));
-    CHECK_EQ(r.board.executed.at(2), std::string("G1 Z0.000 F120.0"));  // back: stops at 0
-    CHECK_EQ(r.board.executed.at(3), std::string("G1 Y0.000 F120.0"));
-    CHECK_NEAR(r.board.pos[1], 0.0, 1e-9);
-    CHECK_NEAR(r.board.pos[2], 0.0, 1e-9);
-    CHECK(!r.machine.needs_homing);
-    CHECK(r.ui.heard("Switch A is 180.0 mm from switch C."));
-}
-
-TEST(test_locating_after_a_stop_recovers_the_controller_first) {
-    // The stop input leaves FluidNC refusing homing until a reset; Locate used to need the
-    // Reset button first (2026-11-27).
-    SessionRig r({});
-    r.board.press('E');
-    r.board.release('E');
-    double length = locate(r.machine, SETTINGS, r.ui);
-    CHECK_NEAR(length, 180.0, 1e-9);
-    CHECK_EQ(r.board.homings.size(), size_t(1));
-    CHECK(!r.machine.needs_homing);
-}
-
-TEST(test_a_switch_on_the_way_back_from_locating_is_a_warning_and_the_length_is_kept) {
-    SessionRig r({});
-    r.board.intercept = [&](const std::string& line) {
-        if (line == "G1 Z0.000 F120.0") {
-            r.board.press('Z');  // switch C touched before Z reached 0: steps were lost
-            r.board.alarm(1);
-            return true;
-        }
-        return false;
-    };
-    double length = locate(r.machine, SETTINGS, r.ui);
-    CHECK_NEAR(length, 180.0, 1e-9);
-    CHECK(r.ui.warned_of("On the way back to the zero point"));
-    CHECK(r.ui.warned_of("Pressed now: switch C."));
-    CHECK(r.machine.needs_homing);
-}
-
-TEST(test_locating_stops_with_an_alarm_when_switch_a_is_never_touched) {
-    SessionRig r({});
-    r.board.switch_a_z = 1e9;
-    bool stopped       = false;
-    try {
-        locate(r.machine, SETTINGS, r.ui);
-    } catch (const Stopped&) {
-        stopped = true;
-    }
-    CHECK(stopped);
+    s             = SETTINGS;
+    s.y_travel_mm = 0;
+    CHECK(!s.problem().empty());
 }
 
 // ---------------------------------------------------------------- main
