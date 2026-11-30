@@ -1,18 +1,10 @@
-// Ceratek lathe screen: the settings of a cut and the moves of the cut.
+// Ceratek lathe screen: the settings of a job and the moves of one cut.
 //
-// The group's plan (2026-11-24, as told on the screen):
-//   - Locate first (switches B, C, A); afterwards the tool is at the start corner (bottom left).
-//   - Start new tube, from the start corner:
-//       1. depth: each round the tool moves one step further toward the tube (axis Y, "B") and
-//          stops. OK: this depth is right. Return: not yet, one step further.
-//       2. length: the tool moves slowly along the tube toward switch A (axis Z). OK: the length
-//          is this long. Return: not right, back to the start of the length and measure again.
-//          Touching switch A ends the measurement there.
-//       3. cut: the tube turns (axis X) while the tool cuts along the measured length at the
-//          chosen depth, from the start of the length toward A.
-//       4. back to the start corner: Y to 0, then Z to 0. Reaching 0 ends it; a switch touched
-//          on the way stops it too (as at any time).
-// The turning tube axis (X) is not on the bench yet; its moves are sent all the same.
+// Kou's design (2026-11-30, see Session.h): after calibration the blade is at the origin (the
+// corner of switches B and C). The operator moves it close to the start end of the tube (Step
+// 1) and along the tube to its far end (Step 2); each cut then goes in from that Step 1 position
+// toward the tube (axis Y), travels the length (axis Z) while the tube turns (axis X), and comes
+// back out and to the start end, ready for the caliper and the next cut.
 #pragma once
 
 #include <string>
@@ -29,32 +21,41 @@ namespace lathe {
     // than this; a longer run is sent as several moves, which FluidNC joins without a stop.
     constexpr double MAX_TURNS_PER_MOVE = 1000.0;
 
-    struct CutSettings {
-        double depth_step_mm;        // how far each round moves the tool toward the tube
-        double cut_feed_mm_per_min;  // speed of the depth steps, the length measurement and the cut
-        int    y_toward_tube;        // +1 or -1
-        int    z_cut_direction;      // +1 or -1: from switch C toward switch A
-        double jog_feed_mm_per_min;  // speed of the moves with the tool clear of the tube
-        double z_search_mm;          // farthest the length measurement may go (Z max travel)
-        double tube_rpm;             // turning speed of the tube during the cut
-        bool   rotate = true;        // the third axis (X, the tube) turns during the cut
-        // A length that ends at switch A is cut this much shorter, so the cut stops before A.
-        double switch_a_margin_mm = 1.0;
+    // Between cuts the blade waits this far back from the Step 1 position (never past switch B's
+    // side of the travel, 0).
+    constexpr double CLEAR_MM = 2.0;
 
-        // The step per round the operator may choose (each new tube asks for it).
-        static constexpr double MIN_DEPTH_STEP_MM = 0.01;
-        static constexpr double MAX_DEPTH_STEP_MM = 10.0;
+    struct CutSettings {
+        double max_pass_mm;           // the most one cut may go deeper than the one before
+        double cut_feed_mm_per_min;   // the gantry speed: along the tube while cutting, and in to the depth
+        int    y_toward_tube;         // +1 or -1
+        int    z_cut_direction;       // +1 or -1: from switch C toward switch A
+        double jog_feed_mm_per_min;   // moves with the blade clear of the tube; the arrows at first
+        double fast_feed_mm_per_min;  // the arrows once held a while (never toward the tube)
+        double y_travel_mm;           // how far Y may go from the origin toward the tube
+        double z_travel_mm;           // how far Z may go from the origin toward switch A
+        double tube_rpm;              // the spindle speed: the tube turns during each cut
+        bool   rotate = true;         // the tube (X) turns during the cut
+        // A length that ends at switch A stops this much short of where A was touched.
+        double switch_a_margin_mm = 1.0;
+        // Switch C to switch A as the calibration measured it (0: not yet). The arrows and the cut
+        // stop switch_a_margin_mm short of it; z_travel_mm is still how far the search for A goes.
+        double a_mm = 0;
+
+        // What one cut may go deeper than the one before, as typed in Step 3.
+        static constexpr double MIN_PASS_MM = 0.01;
+        static constexpr double MAX_PASS_MM = 10.0;
 
         // Empty when the settings make sense, else the reason.
         std::string problem() const;
     };
 
-    // The cut (machine coordinates): at the depth, back to the start of the length (no
-    // retreat from the tube), then along the length while the tube turns. A cut of more than
+    // One cut (machine coordinates): out to y_clear, to the start end z_start, in to y_cut, along
+    // to z_end while the tube turns, then out to y_clear and back to z_start. A cut of more than
     // MAX_TURNS_PER_MOVE turns is sent as several equal moves that add up to it exactly.
-    std::vector<std::string> cut_gcode(double depth_y, double start_z, double length, const CutSettings& settings);
+    std::vector<std::string> pass_gcode(double y_clear, double y_cut, double z_start, double z_end, const CutSettings& settings);
 
-    // Back to the start corner: out to Y 0, then along to Z 0.
+    // Back to the origin: out to Y 0, then along to Z 0.
     std::vector<std::string> return_gcode(const CutSettings& settings);
 
     // f"{value:.Nf}"

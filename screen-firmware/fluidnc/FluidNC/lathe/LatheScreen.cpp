@@ -12,6 +12,8 @@
 
 #include <esp_timer.h>
 
+#include <algorithm>
+
 #include "TouchUi.h"
 
 namespace lathe {
@@ -165,24 +167,28 @@ namespace lathe {
         // false: the screen shows status and can be calibrated, but cannot start anything.
         handler.item("allow_motion", _allow_motion);
 
-        // Cutting parameters (the group's plan, see core/Plan.h).
-        handler.item("depth_step_mm", _depth_step_mm);
+        // The job (Kou's design, see core/Session.h).
+        handler.item("max_pass_mm", _max_pass_mm);
         handler.item("cut_feed_mm_per_min", _cut_feed_mm_per_min);
         handler.item("tube_rpm", _tube_rpm);
         handler.item("y_toward_tube", _y_toward_tube, -1, 1);
         handler.item("z_cut_direction", _z_cut_direction, -1, 1);
         handler.item("jog_feed_mm_per_min", _jog_feed_mm_per_min);
         handler.item("switch_a_margin_mm", _switch_a_margin_mm);
+
+        // The pictures and the left / right arrows, as the operator sees the machine.
+        handler.item("switch_c_on_right", _switch_c_on_right);
     }
 
     CutSettings LatheScreen::cut_settings() const {
-        // The cut looks for switch A at most as far as the Z axis can travel.
-        double z_search = 0;
-        if (::Machine::Axes::_axis[Z_AXIS]) {
-            z_search = ::Machine::Axes::_axis[Z_AXIS]->_maxTravel;
+        // The arrows, held a while, move four times faster, at most as fast as Y and Z may go.
+        double yz_max = std::min(max_rate(Y_AXIS), max_rate(Z_AXIS));
+        double fast   = 4.0 * _jog_feed_mm_per_min;
+        if (yz_max > 0 && fast > yz_max) {
+            fast = std::max<double>(yz_max, _jog_feed_mm_per_min);
         }
-        CutSettings s { _depth_step_mm, _cut_feed_mm_per_min, int(_y_toward_tube), int(_z_cut_direction), _jog_feed_mm_per_min,
-                        z_search,       _tube_rpm };
+        CutSettings s { _max_pass_mm, _cut_feed_mm_per_min, int(_y_toward_tube), int(_z_cut_direction), _jog_feed_mm_per_min, fast,
+                        travel(Y_AXIS), travel(Z_AXIS), _tube_rpm };
         s.switch_a_margin_mm = _switch_a_margin_mm;
         return s;
     }
