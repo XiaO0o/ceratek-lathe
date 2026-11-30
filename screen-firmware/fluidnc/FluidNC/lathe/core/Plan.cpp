@@ -26,11 +26,8 @@ namespace lathe {
     }
 
     std::string CutSettings::problem() const {
-        if (!(depth_step_mm > 0)) {
-            return "depth_step_mm must be greater than zero";
-        }
-        if (depth_step_mm > MAX_DEPTH_STEP_MM) {
-            return "depth_step_mm must not be more than 10 mm";
+        if (!(max_pass_mm >= MIN_PASS_MM) || max_pass_mm > MAX_PASS_MM) {
+            return "max_pass_mm must be from 0.01 to 10 mm";
         }
         if (!(switch_a_margin_mm >= 0) || switch_a_margin_mm > 10.0) {
             return "switch_a_margin_mm must be from 0 to 10 mm";
@@ -38,7 +35,7 @@ namespace lathe {
         if (!(cut_feed_mm_per_min > 0)) {
             return "cut_feed_mm_per_min must be greater than zero";
         }
-        if (!(jog_feed_mm_per_min > 0)) {
+        if (!(jog_feed_mm_per_min > 0) || !(fast_feed_mm_per_min > 0)) {
             return "jog_feed_mm_per_min must be greater than zero";
         }
         if (!(tube_rpm > 0)) {
@@ -50,38 +47,33 @@ namespace lathe {
         if (z_cut_direction != 1 && z_cut_direction != -1) {
             return "z_cut_direction must be 1 or -1";
         }
-        if (!(z_search_mm > 0)) {
-            return "the Z axis needs a max_travel_mm greater than zero";
+        if (!(y_travel_mm > 0) || !(z_travel_mm > 0)) {
+            return "the Y and Z axes need a max_travel_mm greater than zero";
         }
         return "";
     }
 
-    std::vector<std::string> cut_gcode(double depth_y, double start_z, double length, const CutSettings& s) {
-        std::string cut = fixed(s.cut_feed_mm_per_min, 1);
+    std::vector<std::string> pass_gcode(double y_clear, double y_cut, double z_start, double z_end, const CutSettings& s) {
+        const std::string cut    = fixed(s.cut_feed_mm_per_min, 1);
+        const std::string travel = fixed(s.jog_feed_mm_per_min, 1);
         // Along the length at the cut feed while the tube turns at tube_rpm. X (turns) and Z
         // (mm) move together in one line, so the feed is for the combined length.
-        double minutes = length / s.cut_feed_mm_per_min;
-        double turns   = s.rotate ? s.tube_rpm * minutes : 0.0;
-        double feed    = minutes > 0 ? std::sqrt(length * length + turns * turns) / minutes : s.cut_feed_mm_per_min;
-        // Clear of the tube before going back along it: 2 mm back from the depth, not to Y 0
-        // (that is next to switch B). A depth of 2 mm or less backs off half of it, so the tool
-        // never reaches 0.
-        double depth   = std::fabs(depth_y);
-        double back    = depth > 2.0 ? 2.0 : depth / 2.0;
-        double clear_y = depth_y - (depth_y < 0 ? -back : back);
+        const double length  = std::fabs(z_end - z_start);
+        const double minutes = length / s.cut_feed_mm_per_min;
+        const double turns   = s.rotate ? s.tube_rpm * minutes : 0.0;
+        const double feed    = minutes > 0 ? std::sqrt(length * length + turns * turns) / minutes : s.cut_feed_mm_per_min;
         std::vector<std::string> g = {
             "G21 G90",
-            "G1 Y" + fixed(clear_y, 3) + " F" + cut,  // 2 mm back from the tube
-            "G1 Z" + fixed(start_z, 3) + " F" + cut,  // to the start of the length
-            "G1 Y" + fixed(depth_y, 3) + " F" + cut,  // in to the depth again
-            "G91",                                    // the turning axis has no fixed zero
+            "G1 Y" + fixed(y_clear, 3) + " F" + travel,  // clear of the tube
+            "G1 Z" + fixed(z_start, 3) + " F" + travel,  // to the start end
+            "G1 Y" + fixed(y_cut, 3) + " F" + cut,       // in to the depth
+            "G91",                                       // the turning axis has no fixed zero
         };
-        double z     = s.z_cut_direction * length;
-        int    moves = s.rotate ? int(std::ceil(turns / MAX_TURNS_PER_MOVE)) : 1;
-        if (!s.rotate) {
-            g.push_back("G1 Z" + fixed(z, 3) + " F" + cut);  // third axis off: no turning
-        } else if (moves <= 1) {
-            g.push_back("G1 X" + fixed(turns, 3) + " Z" + fixed(z, 3) + " F" + fixed(feed, 1));
+        const double z     = z_end - z_start;
+        const int    moves = s.rotate ? int(std::ceil(turns / MAX_TURNS_PER_MOVE)) : 1;
+        if (!s.rotate || moves <= 1) {
+            g.push_back(s.rotate ? "G1 X" + fixed(turns, 3) + " Z" + fixed(z, 3) + " F" + fixed(feed, 1)
+                                 : "G1 Z" + fixed(z, 3) + " F" + cut);
         } else {
             // Too many turns for one move (see Plan.h): equal moves in thousandths, so that
             // they add up to the whole cut exactly.
@@ -97,6 +89,8 @@ namespace lathe {
             }
         }
         g.push_back("G90");
+        g.push_back("G1 Y" + fixed(y_clear, 3) + " F" + travel);  // out of the tube
+        g.push_back("G1 Z" + fixed(z_start, 3) + " F" + travel);  // back to the start end
         return g;
     }
 

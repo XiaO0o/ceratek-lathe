@@ -142,13 +142,14 @@ namespace lathe {
         bool     _allow_motion  = false;
         int32_t  _status_interval_ms = 250;
 
-        float   _depth_step_mm       = 1.0f;
+        float   _max_pass_mm         = 1.0f;
         float   _cut_feed_mm_per_min = 60.0f;
         float   _tube_rpm            = 60.0f;
         int32_t _y_toward_tube       = 1;
         int32_t _z_cut_direction     = 1;
         float   _jog_feed_mm_per_min = 120.0f;
         float   _switch_a_margin_mm  = 1.0f;
+        bool    _switch_c_on_right   = true;  // as the operator sees it: switch C (the origin) at the tube's right end
 
     private:
         ByteQueue _inbox { 4096 };

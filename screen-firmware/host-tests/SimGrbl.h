@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -53,7 +54,9 @@ namespace lathe_test {
         }
         void release(char pin) { pins.erase(pin); }
         void alarm(int code) {
-            state = "Alarm";
+            state    = "Alarm";
+            _busy    = 0;  // the move ends here: an alarm stays until a reset
+            _jog_abs = false;
             say("ALARM:" + std::to_string(code));
         }
 
@@ -83,6 +86,7 @@ namespace lathe_test {
                 } else if (c == 0x18) {
                     _rx.clear();
                     _busy     = 0;
+                    _jog_abs  = false;
                     _critical = pins.count('E') > 0;  // a held stop switch survives the reset
                     boot();
                 } else if (c == static_cast<char>(0x85)) {  // jog cancel: stops where it is
@@ -90,6 +94,8 @@ namespace lathe_test {
                         state = "Idle";
                         _busy = 0;
                     }
+                    _jog_abs = false;
+                    cancels++;
                 } else if (c == '!') {
                     if (state == "Run" || state == "Jog") {
                         state = "Hold";
@@ -121,7 +127,9 @@ namespace lathe_test {
         bool                     homing_fails = false;
         double                   pos[3]       = { 0, 0, 0 };  // machine position X, Y, Z
         double                   switch_a_z   = 1e9;          // where switch A (the probe) is touched on Z
+        double                   jog_step     = 1.0;          // mm a jog to a position moves per status poll
         int                      polls        = 0;
+        int                      cancels      = 0;            // jog cancels received
         // test hooks: called before each status poll is answered; replaces execution of a line
         std::function<void(int)>                 on_poll;
         std::function<bool(const std::string&)> intercept;
@@ -179,10 +187,22 @@ namespace lathe_test {
                     bool absolute = u.find("G90") != std::string::npos;
                     if (!absolute) {
                         move(u, true);
+                        if (pos[2] >= switch_a_z) {  // a short jog onto switch A
+                            pos[2] = switch_a_z;
+                            say("ok");
+                            alarm(18);
+                            return;
+                        }
                     }
                     start("Jog");
                     if (absolute) {
-                        _busy = 100000;  // a long jog: runs until cancelled; tests move pos themselves
+                        // A jog to a position: it moves jog_step per status poll until it gets
+                        // there, is cancelled, or touches switch A.
+                        _jog_abs = true;
+                        for (int a = 0; a < 3; a++) {
+                            _jog_target[a] = word(u, "XYZ"[a], pos[a]);
+                        }
+                        _busy = 100000;
                     }
                     say("ok");
                 }
@@ -230,6 +250,8 @@ namespace lathe_test {
             }
         }
         std::string _homing_axes = "XYZ";
+        bool        _jog_abs     = false;
+        double      _jog_target[3] = { 0, 0, 0 };
         void start(const std::string& s) {
             if (_move_polls) {
                 state = s;
@@ -238,6 +260,31 @@ namespace lathe_test {
         }
         void tick() {
             if (!_busy || state == "Hold") {
+                return;
+            }
+            if (state == "Jog" && _jog_abs) {
+                bool there = true;
+                for (int a = 0; a < 3; a++) {
+                    double d = _jog_target[a] - pos[a];
+                    if (std::fabs(d) > jog_step) {
+                        pos[a] += d > 0 ? jog_step : -jog_step;
+                        there = false;
+                    } else {
+                        pos[a] = _jog_target[a];
+                    }
+                }
+                if (pos[2] >= switch_a_z) {
+                    pos[2]   = switch_a_z;
+                    _busy    = 0;
+                    _jog_abs = false;
+                    alarm(18);
+                    return;
+                }
+                if (there) {
+                    _busy    = 0;
+                    _jog_abs = false;
+                    state    = "Idle";
+                }
                 return;
             }
             _busy -= 1;
@@ -263,7 +310,7 @@ namespace lathe_test {
         std::string status_line() {
             char mp[64];
             std::snprintf(mp, sizeof(mp), "%.3f,%.3f,%.3f", pos[0], pos[1], pos[2]);
-            std::string r = "<" + state + "|MPos:" + mp + "|FS:0,0";
+            std::string r = "<" + (state == "Hold" ? std::string("Hold:0") : state) + "|MPos:" + mp + "|FS:0,0";
             if (!pins.empty()) {
                 r += "|Pn:";
                 for (char c : pins) {

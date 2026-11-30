@@ -24,10 +24,10 @@ kinematics:
 
 stepping:
   engine: I2S_STATIC       # step and direction go through the 74HC595 shift register
-  # BENCH: release the motors 250 ms after a move ends. With 255 (never release) the stand-in
-  # motor became too hot to touch within minutes on 2026-11-14, because the driver current has
-  # not been measured or set yet. The lathe needs 255 to hold its depth of cut; go back to it
-  # only after Vref has been set with a multimeter (docs/hardware.md, section 3).
+  # 250: the motors are released 250 ms after a move; the lead screws hold Y and Z. 255 keeps them
+  # powered all the time. 2026-11-30: back to 250. With 255 and the driver current at 1 A (Vref)
+  # the motors got hot while standing still (as the stand-in motor did on 2026-11-14 before the
+  # current was set).
   idle_ms: 250
   pulse_us: 4
   dir_delay_us: 1
@@ -44,7 +44,7 @@ axes:
 
   x:                                     # tube rotation
     steps_per_mm: 3200.000               # 200 steps x 16 microsteps = 1 revolution per unit (T4)
-    max_rate_mm_per_min: 180.000         # 180 rev/min (2026-11-27): on the desk (stand-in motor, 12 V, no load) 200 ran 6 min smoothly and 240 shook too much; T6 lost steps from 300. Watch for lost steps once the tube is in
+    max_rate_mm_per_min: 300.000         # 2026-11-29: raised from 200 to 300 at the user's request, for another 300 rev/min test (driver current 1 A, 12 V). Before: 200 (chosen after the speed tests at 1 A); 180 on 2026-11-27 (200 smooth, 240 shook; T6 lost steps from 300)
     acceleration_mm_per_sec2: 2.000      # BENCH: 2 rev/s^2
     max_travel_mm: 1000000.000           # unused: this axis turns without end
     soft_limits: false
@@ -167,18 +167,29 @@ lathe_screen:
   # Set true only after the screen tests in the guide (S1-S3) have passed.
   allow_motion: true             # 2026-11-21: on after the bench tests S1-S3 passed; false keeps the screen from moving anything
 
-  # The group's plan (2026-11-24). Values marked GROUP are to be set by the group.
-  # GROUP: each round moves the tool this much further toward the tube. Each new tube starts
-  # by asking for the step (0.01 to 10 mm); this is only the first value shown, and from then on
-  # the screen shows the step used last (kept in flash).
-  depth_step_mm: 1.0
-  cut_feed_mm_per_min: 60.0      # GROUP: speed of the depth steps, the length measurement and the cut
-  # Turning speed of the tube during the cut (X axis), at most X's max_rate above. Once a speed
-  # has been saved on the Speeds page, the screen uses that one instead.
+  # The job (Kou's design, 2026-11-30): calibration, then Steps 1 and 2 (the operator moves the
+  # blade to the start end of the tube and along it to the far end), Step 3 (how much deeper each
+  # cut goes, until the blade touches), Step 5 (the diameter now and the one wanted).
+  # Values marked GROUP are to be set by the group.
+  # GROUP: the most one cut may go deeper than the one before (Step 3 refuses more; the cut to a
+  # diameter in Step 5 is split into cuts no deeper than this).
+  max_pass_mm: 1.0
+  # Gantry speed: along the tube while cutting, and in to the depth (mm/min). Once a speed has been
+  # saved on the Preference page, the screen uses that one instead.
+  cut_feed_mm_per_min: 60.0
+  # Spindle speed: the tube (X axis) turns at this during each cut, at most X's max_rate above.
+  # Once a speed has been saved on the Preference page, the screen uses that one instead.
   tube_rpm: 180.0
-  # When the length measurement ends at switch A, the cut stops this much short of where A was
-  # touched, so that the cut does not touch A again (that would be a stop with the tool at depth).
+  # When Step 2 ends at switch A, the length stops this much short of where A was touched, so
+  # that the cut does not touch A again (that would be a stop with the blade at depth).
   switch_a_margin_mm: 1.0
   y_toward_tube: 1
   z_cut_direction: 1
-  jog_feed_mm_per_min: 120.0     # set-up moves and the way back to the start corner
+  # Moves with the blade clear of the tube, the way back to the origin, and the arrows (held a
+  # while, the arrows go four times faster, but never toward the tube).
+  jog_feed_mm_per_min: 120.0
+
+  # As the operator sees the machine: switch C (the origin corner) at the right end of the tube,
+  # switch A at the left (2026-11-30, as on the machine and in Kou's pictures). false: the other
+  # way round; the pictures and the left / right arrows turn round with it.
+  switch_c_on_right: true
