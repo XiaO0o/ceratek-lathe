@@ -1,12 +1,11 @@
 // See Session.h.
 #include "Session.h"
 
-#include <cctype>
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
-#include <cstdlib>
-#include <sstream>
+#include <limits>
 
 namespace lathe {
 
@@ -19,340 +18,401 @@ namespace lathe {
         return buf;
     }
 
+    std::string describe(Refusal why, double value) {
+        switch (why) {
+            case Refusal::TooSmall:
+                return "Enter a distance of at least 0.01 mm.";
+            case Refusal::MoreThanOneCut:
+                return format("At most %.2f mm in one cut.", value);
+            case Refusal::NoRoom:
+                return format("Too deep: the blade can go only %.2f mm further toward the tube.", value);
+            case Refusal::Missing:
+                return "Enter both diameters, each more than 0.";
+            case Refusal::TargetNotSmaller:
+                return "The target must be smaller than the diameter now.";
+            case Refusal::LengthTooShort:
+                return "Move the blade along the tube to its far end first.";
+        }
+        return "";
+    }
 
+    namespace {
+        constexpr double TAP_Y_MM         = 0.1;  // a tap on up / down
+        constexpr double TAP_Z_MM         = 1.0;  // a tap on left / right
+        constexpr double LOOK_S           = 0.05;
+        constexpr int    FAST_AFTER_LOOKS = 30;   // held 1.5 s: faster (never toward the tube)
+        constexpr double HOMING_S         = 180.0;
+        constexpr double MIN_LENGTH_MM    = 1.0;
 
-    CutResult Session::run() {
-        result     = CutResult {};
-        _step      = settings.depth_step_mm;
-        _move_feed = settings.cut_feed_mm_per_min;
-        auto check = [&]() {
+        JobView step_view(JobView::Step step, int number = 0) {
+            JobView v;
+            v.step   = step;
+            v.number = number;
+            return v;
+        }
+
+        // Where an axis may go, in machine coordinates: from the origin (0) to its travel, on
+        // the side the config sets (Y toward the tube, Z toward switch A).
+        struct Range {
+            double lo, hi;
+        };
+        Range range(const CutSettings& s, char axis) {
+            double z_far = s.z_travel_mm;
+            if (s.a_mm > 0) {
+                z_far = std::min(z_far, s.a_mm - s.switch_a_margin_mm);  // just short of switch A
+            }
+            double far = axis == 'Y' ? s.y_toward_tube * s.y_travel_mm : s.z_cut_direction * z_far;
+            return { std::min(0.0, far), std::max(0.0, far) };
+        }
+        int sign_of(const CutSettings& s, char axis) { return axis == 'Y' ? s.y_toward_tube : s.z_cut_direction; }
+
+        double position(Machine& m, char axis) {
+            Status s = m.status();
+            if (!s.has_mpos || s.mpos.size() < 3) {
+                throw MachineError("The controller did not report its position.");
+            }
+            return s.mpos[axis == 'Y' ? 1 : 2];
+        }
+    }  // namespace
+
+    void arrows(Machine& m, const CutSettings& s, Ui& ui, const std::string& axes) {
+        bool holding = false;
+        char axis    = 0;
+        int  dir     = 0;
+        int  looks   = 0;  // since the held move started
+        bool fast    = false;
+        auto start   = [&](double feed) {
+            Range r = range(s, axis);
+            m.jog_start(axis, dir * sign_of(s, axis) > 0 ? r.hi : r.lo, feed);
+            looks = 0;
+        };
+        while (true) {
             if (ui.aborted()) {
+                if (holding) {
+                    try {
+                        m.jog_cancel();
+                    } catch (const std::exception&) {
+                    }
+                }
                 throw Quit {};
             }
-        };
+            JogEvent   e       = ui.next_jog();
+            const bool allowed = e.axis != 0 && axes.find(e.axis) != std::string::npos && (e.dir == 1 || e.dir == -1);
+            switch (e.kind) {
+                case JogEvent::Kind::Next:
+                    if (holding) {
+                        m.jog_cancel();
+                    }
+                    return;
+                case JogEvent::Kind::Tap:
+                    if (!holding && allowed) {
+                        Range  r    = range(s, e.axis);
+                        double from = position(m, e.axis);
+                        double to   = from + e.dir * sign_of(s, e.axis) * (e.axis == 'Y' ? TAP_Y_MM : TAP_Z_MM);
+                        to          = std::max(r.lo, std::min(r.hi, to));
+                        if (std::fabs(to - from) > 0.0005) {
+                            m.jog(e.axis, to - from, s.jog_feed_mm_per_min);
+                        }
+                    }
+                    break;
+                case JogEvent::Kind::Hold:
+                    if (!holding && allowed) {
+                        axis    = e.axis;
+                        dir     = e.dir;
+                        holding = true;
+                        fast    = false;
+                        start(s.jog_feed_mm_per_min);
+                    }
+                    break;
+                case JogEvent::Kind::Release:
+                    if (holding) {
+                        m.jog_cancel();
+                        holding = false;
+                    }
+                    break;
+                default:
+                    break;
+            }
+            if (holding) {
+                Status st = m.status();
+                if (st.alarmed()) {
+                    m.needs_homing = true;
+                    throw Stopped("A move was stopped: " + m.stop_reason(st) + "." + switch_note(st));
+                }
+                looks++;
+                if (st.state == "Idle" && looks > 3) {
+                    holding = false;  // at the end of the axis
+                } else if (!fast && looks >= FAST_AFTER_LOOKS && !(axis == 'Y' && dir > 0)) {
+                    m.jog_cancel();
+                    fast = true;
+                    start(s.fast_feed_mm_per_min);
+                }
+            }
+            m.pause(LOOK_S);
+        }
+    }
+
+    double calibrate(Machine& machine, const CutSettings& settings, Ui& ui) {
+        JobView v = step_view(JobView::Step::Calibrating);
+        ui.view(v);
+        if (machine.stop_switch_pressed()) {
+            throw MachineError("The stop switch is pressed. Release it, then calibrate again.");
+        }
+        if (machine.status().alarmed() || is_busy_state(machine.status().state)) {
+            machine.recover();  // after a stop, and the start-up lock
+        }
+        v.axes_done = 1;  // X, the tube, has no switch: nothing to find
+        ui.view(v);
+        ui.say("Calibrating: Y back to switch B.");
+        machine.home(HOMING_S, "Y");
+        v.axes_done = 2;
+        ui.view(v);
+        ui.say("Calibrating: Z along the tube to switch C.");
+        machine.home(HOMING_S, "Z");
+        machine.needs_homing = false;  // both axes with a switch are homed (X has none)
+
+        // Switch A: along the tube until it is touched. A probing move (G38.2) stops there without
+        // an alarm. Meanwhile the blade stays a little toward the tube, clear of switch B.
+        ui.say("Calibrating: along the tube to switch A.");
+        const std::string travel = fixed(settings.jog_feed_mm_per_min, 1);
+        const std::string fast   = fixed(settings.fast_feed_mm_per_min, 1);
+        const double      a_z    = settings.z_cut_direction * settings.z_travel_mm;
+        machine.run({ "G21 G90", "G1 Y" + fixed(settings.y_toward_tube * 5.0, 3) + " F" + travel, "G38.2 Z" + fixed(a_z, 3) + " F" + travel });
+        Status s = machine.status();
+        if (!s.has_mpos || s.mpos.size() < 3) {
+            throw MachineError("The controller did not report its position at switch A.");
+        }
+        const double length = std::fabs(s.mpos[2]);
+        ui.say(format("Switch A is %.1f mm from switch C.", length));
+
+        // Back to the origin: Z to 0, then Y to 0. Reaching 0 ends it. 0 is 2 mm short of
+        // switches B and C (their pull-off), so a switch touched on the way means lost steps.
+        ui.say("Calibrating: back to the origin.");
+        try {
+            machine.run({ "G1 Z0.000 F" + fast, "G1 Y0.000 F" + fast });
+        } catch (const Stopped& e) {
+            if (ui.stopped_on_purpose()) {
+                throw;  // the operator's stop: the caller says so
+            }
+            ui.warn(std::string("Calibration, on the way back to the origin: ") + e.what() + switch_note(machine.status()) +
+                    " Switch A was found; calibrate again before a job.");
+            machine.recover();
+            return length;
+        }
+        v.axes_done = 3;
+        v.length_mm = length;
+        ui.view(v);
+        ui.say("Calibrated: the blade is at the origin.");
+        return length;
+    }
+
+    void manual_moves(Machine& machine, const CutSettings& settings, Ui& ui) {
+        if (machine.stop_switch_pressed()) {
+            throw MachineError("The stop switch is pressed. Release it first.");
+        }
+        CutSettings s = settings;
+        if (machine.needs_homing || machine.status().alarmed()) {
+            s.a_mm = calibrate(machine, settings, ui);
+            ui.view(JobView {});  // calibrated: the page goes back to the arrows
+        }
+        arrows(machine, s, ui, "YZ");
+    }
+
+    CutResult Session::run() {
+        result = CutResult {};
+        _depth = 0;
         make_ready();
-        check();
-        // From the start corner (where Locate left the tool; go there if it was moved since).
-        machine.run(return_gcode(settings));
-        find_depth();
-        check();
-        find_length();
-        check();
-        cut_parameters();
-        check();
-        cut();
-        check();
+        position_blade();
+        measure_length();
+
+        // Steps 3 and 4: a little deeper each time until the blade touches the tube.
+        while (true) {
+            double more = ask_pass();
+            _depth += more;
+            cut(_depth, 3, 1, 1, more);
+            JobView v  = step_view(JobView::Step::Contact, 4);
+            v.depth_mm = _depth;
+            ui.view(v);
+            if (ui.confirm("Please make sure the blade is touching the tube")) {
+                break;
+            }
+        }
+
+        // Steps 5 and 6: by the diameters until the tube is at the target.
+        double current = std::numeric_limits<double>::quiet_NaN(), target = current;
+        while (true) {
+            JobView v5  = step_view(JobView::Step::Diameters, 5);
+            v5.depth_mm = _depth;
+            ui.view(v5);
+            ui.ask_diameters(current, target);
+            if (!(current > 0) || !(target > 0)) {
+                ui.refuse(Refusal::Missing, 0);
+                continue;
+            }
+            if (!(target < current)) {
+                ui.refuse(Refusal::TargetNotSmaller, 0);
+                continue;
+            }
+            double more = (current - target) / 2;  // on the radius
+            if (_depth + more > room() + 1e-9) {
+                ui.refuse(Refusal::NoRoom, std::max(0.0, room() - _depth));
+                continue;
+            }
+            int passes = std::max(1, int(std::ceil(more / settings.max_pass_mm - 1e-9)));
+            ui.say(format("Diameter %.3f to %.3f mm: %.3f mm deeper, in %d cut%s.", current, target, more, passes, passes == 1 ? "" : "s"));
+            for (int i = 1; i <= passes; i++) {
+                _depth += more / passes;
+                cut(_depth, 5, i, passes, more / passes);
+            }
+            result.target_od = target;
+            JobView v6       = step_view(JobView::Step::Result, 6);
+            v6.depth_mm      = _depth;
+            v6.current_od    = current;
+            v6.target_od     = target;
+            ui.view(v6);
+            if (ui.confirm("Is the outer diameter at your target?")) {
+                break;
+            }
+            // No: measure again. Both values are shown as they were; the one now is retyped.
+        }
+        result.done = true;
         go_back();
-        ui.say(format("Finished: depth %.3f mm (%d round%s), length %.1f mm.", result.depth_mm, result.rounds,
-                      result.rounds == 1 ? "" : "s", result.length_mm));
+        ui.say(format("Job done: %d cut%s, %.3f mm deep, length %.1f mm.", result.cuts, result.cuts == 1 ? "" : "s", result.depth_mm,
+                      result.length_mm));
         return result;
     }
 
-    double Session::z_now() {
+    void Session::make_ready() {
+        if (machine.stop_switch_pressed()) {
+            throw MachineError("The stop switch is pressed. Release it, then start the job again.");
+        }
+        if (machine.needs_homing || machine.status().alarmed()) {
+            settings.a_mm = calibrate(machine, settings, ui);  // Kou's design: it calibrates by itself
+        }
+    }
+
+    // Step 1: up / down until the blade is close to the start end of the tube.
+    void Session::position_blade() {
+        ui.view(step_view(JobView::Step::Position, 1));
+        arrows(machine, settings, ui, "Y");
         Status s = machine.status();
         if (!s.has_mpos || s.mpos.size() < 3) {
             throw MachineError("The controller did not report its position.");
         }
-        return s.mpos[2];
+        _y_ref   = s.mpos[1];
+        _z_start = s.mpos[2];
+        ui.say(format("Step 1: the blade is at Y %.3f, the start end at Z %.3f.", _y_ref, _z_start));
     }
 
-    bool Session::step_ok(double step) {
-        if (step >= CutSettings::MIN_DEPTH_STEP_MM && step <= CutSettings::MAX_DEPTH_STEP_MM) {
-            return true;
-        }
-        ui.say("The step must be from 0.01 to 10 mm.");
-        return false;
-    }
-
-    // 1. First the step per round for this tube (shown pre-filled with the one used last), then
-    //    each round one step further toward the tube; OK keeps this depth.
-    void Session::find_depth() {
-        double step;
-        do {
-            step = ui.ask_value("Step per round toward the tube, mm (0.01 to 10)", _step, false);
-        } while (!step_ok(step));
-        _step        = step;
-        _step_chosen = true;
-        ui.say(format("Each round moves the tool %.3f mm further toward the tube.", _step));
-        double depth = 0;
+    // Step 2: left / right to the far end of the tube. The arrows stop just short of switch A
+    // (found by the calibration). Should A be touched all the same (lost steps), the length ends
+    // there: the stop lost the position, so the machine calibrates again and the blade comes back
+    // to where it was, close to the tube just before A.
+    void Session::measure_length() {
         while (true) {
-            result.rounds++;
-            depth += _step;
-            ui.say(format("Round %d: the tool moves to %.3f mm toward the tube.", result.rounds, depth));
-            machine.run({ "G21 G90", "G1 Y" + fixed(settings.y_toward_tube * depth, 3) + " F" + fixed(_move_feed, 1) });
-            Choice c;
-            while ((c = ui.choose_or_settings(format("Is this depth right? Deeper: %.3f mm further. Settings: step and speed.", _step),
-                                              Labels { "Depth OK", "Deeper" })) == Choice::Settings) {
-                movement_settings();  // nothing moves; the same question again
-            }
-            if (c == Choice::Ok) {
-                result.depth_mm = depth;
-                return;
-            }
-        }
-    }
-
-    // The movement settings, from the depth question: the step per round and the speed of the
-    // steps and of the length measurement. They hold for the rest of this tube.
-    void Session::movement_settings() {
-        double step = _step, feed = _move_feed;
-        int    i    = 0;
-        while (i < 2) {
+            JobView v = step_view(JobView::Step::Length, 2);
+            v.z_start = _z_start;
+            ui.view(v);
+            size_t mark = machine.link.unsolicited.size();
             try {
-                double v = i == 0 ? ui.ask_value("Step per round toward the tube, mm (0.01 to 10)", step, false)
-                                  : ui.ask_value("Speed of the steps and of the length measurement, mm/min", feed, true);
-                if (i == 0 && !step_ok(v)) {
-                    continue;
+                arrows(machine, settings, ui, "Z");
+                _z_end = position(machine, 'Z');
+            } catch (const Stopped&) {
+                if (ui.aborted()) {
+                    throw Quit {};
                 }
-                if (i == 1 && !(v > 0)) {
-                    ui.say("The speed must be greater than zero.");
-                    continue;
+                // FluidNC sets the alarm state a moment before it sends the ALARM line.
+                Status s    = machine.status();
+                int    code = machine.last_alarm(mark);
+                for (int i = 0; code < 0 && i < 10; i++) {
+                    machine.pause(0.05);
+                    s    = machine.status();
+                    code = machine.last_alarm(mark);
                 }
-                (i == 0 ? step : feed) = v;
-                i++;
-            } catch (const GoBack&) {
-                i = 0;
+                // Alarm 18: switch A outside a probing move (probe_hard_limit). Without a number,
+                // A still pressed (Pn:P) and neither B nor C tells the same.
+                bool switch_a = code == 18 || (code < 0 && s.has_pin('P') && !s.has_pin('Y') && !s.has_pin('Z'));
+                if (!switch_a || !s.has_mpos || s.mpos.size() < 3) {
+                    throw;
+                }
+                const double a_z = s.mpos[2];
+                _z_end           = a_z - settings.z_cut_direction * std::min(settings.switch_a_margin_mm, std::fabs(a_z - _z_start));
+                ui.say(format("Switch A at Z %.1f: the length ends %.1f mm before it.", a_z, settings.switch_a_margin_mm));
+                settings.a_mm      = calibrate(machine, settings, ui);
+                std::string travel = fixed(settings.jog_feed_mm_per_min, 1);
+                machine.run({ "G21 G90", "G1 Z" + fixed(_z_end, 3) + " F" + travel, "G1 Y" + fixed(_y_ref, 3) + " F" + travel });
             }
+            result.length_mm = std::fabs(_z_end - _z_start);
+            if (result.length_mm >= MIN_LENGTH_MM) {
+                ui.say(format("Step 2: the length is %.1f mm.", result.length_mm));
+                return;
+            }
+            ui.refuse(Refusal::LengthTooShort, 0);
         }
-        _step      = step;
-        _move_feed = feed;
-        ui.say(format("Step %.3f mm, speed %.0f mm/min.", _step, _move_feed));
     }
 
-    // 2. Slowly along the tube toward switch A; OK fixes the length, Return starts it again,
-    //    switch A ends it there. Switch A here is planned (a message, no warning); any other
-    //    stop is not, and ends the job like a stop anywhere else.
-    void Session::find_length() {
-        const double start  = z_now();
-        result.start_z_mm   = start;
-        const double a_z    = settings.z_cut_direction * settings.z_search_mm;
-        std::string  travel = fixed(settings.jog_feed_mm_per_min, 1);
+    double Session::room() {
+        // In the direction toward the tube, Y may go up to its travel.
+        return settings.y_travel_mm - settings.y_toward_tube * _y_ref;
+    }
+
+    // Step 3: how much deeper the next cut goes.
+    double Session::ask_pass() {
         while (true) {
-            ui.say("Measuring the length: the tool moves slowly toward switch A.");
-            size_t mark = machine.link.unsolicited.size();  // alarms after this are this measurement's
-            machine.jog_start('Z', a_z, _move_feed);
-            ui.offer("Stop here when the length is right. Measure again: back to the start.", Labels { "Stop here", "Measure again" });
-            Choice c = Choice::None;
-            bool   at_end  = false;  // switch A, or the farthest the measurement may go
-            bool   alarmed = false;
-            double z       = start;
-            while (true) {
-                c = ui.poll_choice();
-                if (c != Choice::None) {
-                    break;
-                }
-                Status s = machine.status();
-                if (s.has_mpos && s.mpos.size() >= 3) {
-                    z = s.mpos[2];
-                }
-                if (s.alarmed()) {
-                    at_end  = true;  // a switch: below, A ends the measurement, any other is a stop
-                    alarmed = true;
-                    break;
-                }
-                if (s.state == "Idle") {
-                    at_end = true;  // the farthest it may go: as if switch A were there
-                    break;
-                }
-                machine.pause(0.1);
-            }
-            ui.withdraw();
-            if (ui.aborted()) {
-                throw Quit {};  // the main-page button: its reset stopped the tool, nothing more
-            }
-            if (c == Choice::End) {
-                machine.jog_cancel();
-                throw Quit {};
-            }
-            if (at_end) {
-                if (alarmed) {
-                    // FluidNC sets the alarm state a moment before it sends the ALARM line.
-                    Status s    = machine.status();
-                    int    code = machine.last_alarm(mark);
-                    for (int i = 0; code < 0 && i < 10; i++) {
-                        machine.pause(0.05);
-                        s    = machine.status();
-                        code = machine.last_alarm(mark);
-                    }
-                    // Alarm 18: switch A outside a probing move (probe_hard_limit). Without a
-                    // number, A still pressed (Pn:P) and neither B nor C tells the same.
-                    bool switch_a = code == 18 || (code < 0 && s.has_pin('P') && !s.has_pin('Y') && !s.has_pin('Z'));
-                    if (!switch_a) {
-                        machine.needs_homing = true;
-                        throw Stopped("The length measurement was stopped: " + machine.stop_reason(s, mark) + "." +
-                                      switch_note(s) + " Recover and home before continuing.");
-                    }
-                }
-                // The cut must stop before switch A, or it touches A again with the tool at depth.
-                double reach  = std::fabs(z - start);
-                double margin = std::min(settings.switch_a_margin_mm, reach);
-                result.length_mm = reach - margin;
-                ui.say(format("The length ends at switch A: %.1f mm. The cut stops %.1f mm before it: %.1f mm.", reach, margin,
-                              result.length_mm));
-                if (alarmed) {
-                    // Switch A stopped the jog: recover, and home so that the positions are true
-                    // again before cutting.
-                    machine.recover();
-                    machine.home();
-                }
-                return;
-            }
-            machine.jog_cancel();
-            if (c == Choice::Ok) {
-                result.length_mm = std::fabs(z_now() - start);
-                ui.say(format("Length: %.1f mm.", result.length_mm));
-                return;
-            }
-            // Return: back to the start of the length and measure again
-            ui.say("Back to the start of the length.");
-            machine.run({ "G21 G90", "G1 Z" + fixed(start, 3) + " F" + travel });
-        }
-    }
-
-    // Before cutting, the machine waits while the operator sets the cut: the tube's speed and
-    // the cutting feed, starting from config.yaml's values; OK starts the cut, Return goes
-    // through the values again.
-    void Session::cut_parameters() {
-        double rpm  = settings.tube_rpm;
-        double feed = settings.cut_feed_mm_per_min;
-        ui.say(format("Depth %.3f mm and length %.1f mm are set. Now the cutting values.", result.depth_mm, result.length_mm));
-        while (true) {
-            int i = 0;
-            while (i < 2) {
-                try {
-                    double v = i == 0 ? ui.ask_value("Tube speed, rev/min", rpm, false)
-                                      : ui.ask_value("Cutting feed along the tube, mm/min", feed, true);
-                    if (!(v > 0)) {
-                        ui.say("The value must be greater than zero.");
-                        continue;
-                    }
-                    (i == 0 ? rpm : feed) = v;
-                    i++;
-                } catch (const GoBack&) {
-                    i = 0;
-                }
-            }
-            Choice c = ui.choose(format("Cut %.1f mm at depth %.3f mm, tube %.0f rev/min%s, feed %.0f mm/min?", result.length_mm,
-                                        result.depth_mm, rpm, ui.rotation_on() ? "" : " (third axis OFF: the tube does not turn)", feed),
-                                 Labels { "Start cut", "Change" });
-            if (c == Choice::Ok) {
-                result.tube_rpm            = rpm;
-                result.cut_feed_mm_per_min = feed;
-                return;
+            JobView v  = step_view(JobView::Step::Depth, 3);
+            v.depth_mm = _depth;
+            ui.view(v);
+            double more = ui.ask_number("Type in the distance you want the blade to move towards the tube.");
+            if (!(more >= CutSettings::MIN_PASS_MM)) {
+                ui.refuse(Refusal::TooSmall, CutSettings::MIN_PASS_MM);
+            } else if (more > settings.max_pass_mm + 1e-9) {
+                ui.refuse(Refusal::MoreThanOneCut, settings.max_pass_mm);
+            } else if (_depth + more > room() + 1e-9) {
+                ui.refuse(Refusal::NoRoom, std::max(0.0, room() - _depth));
+            } else {
+                return more;
             }
         }
     }
 
-    // 3. The tube turns while the tool cuts the length at the depth.
-    void Session::cut() {
-        double      depth_y = settings.y_toward_tube * result.depth_mm;
-        CutSettings chosen  = settings;
-        chosen.tube_rpm            = result.tube_rpm;
-        chosen.cut_feed_mm_per_min = result.cut_feed_mm_per_min;
-        chosen.rotate              = ui.rotation_on();  // always on the screen: the tube turns in the cut, then stops
-        ui.say(format(chosen.rotate ? "Cutting: the tube turns, the tool cuts %.1f mm at depth %.3f mm."
-                                    : "Cutting (third axis off, the tube does not turn): the tool goes %.1f mm at depth %.3f mm.",
-                      result.length_mm, result.depth_mm));
-        machine.run(cut_gcode(depth_y, result.start_z_mm, result.length_mm, chosen));
-        result.cut = true;
+    // One cut at `depth` from the Step 1 position (see pass_gcode).
+    void Session::cut(double depth, int number, int pass, int passes, double pass_mm) {
+        const int    toward  = settings.y_toward_tube;
+        const double y_cut   = _y_ref + toward * depth;
+        const double y_clear = toward * std::max(0.0, toward * _y_ref - CLEAR_MM);
+        CutSettings  chosen  = settings;
+        chosen.rotate        = ui.rotation_on();
+        JobView v            = step_view(JobView::Step::Cutting, number);
+        v.depth_mm           = depth;
+        v.pass_mm            = pass_mm;
+        v.pass               = pass;
+        v.passes             = passes;
+        v.z_start            = _z_start;
+        v.z_end              = _z_end;
+        v.length_mm          = result.length_mm;
+        v.tube_rpm           = chosen.rotate ? chosen.tube_rpm : 0;
+        v.feed               = chosen.cut_feed_mm_per_min;
+        ui.view(v);
+        ui.say(format("Cut %d: %.3f mm deep (%.3f mm deeper), %.1f mm long.", result.cuts + 1, depth, pass_mm, result.length_mm));
+        machine.run(pass_gcode(y_clear, y_cut, _z_start, _z_end, chosen));
+        result.cuts++;
+        result.depth_mm = depth;
     }
 
-    // 4. Back to the start corner. Reaching 0 ends it. The way back stops 2 mm short of switches
-    //    B and C (their pull-off), so a switch touched on the way means lost steps: a warning.
-    //    The cut is done all the same, and the position is found again by homing later.
+    // Back to the origin. Reaching 0 ends it. 0 is 2 mm short of switches B and C (their
+    // pull-off), so a switch touched on the way means lost steps: a warning. The tube is done
+    // all the same; the next job calibrates first.
     void Session::go_back() {
-        ui.say("Back to the start corner.");
+        ui.view(step_view(JobView::Step::Back));
         try {
             machine.run(return_gcode(settings));
         } catch (const Stopped& e) {
             if (ui.aborted()) {
                 throw Quit {};
             }
-            report_stop(ui, std::string("On the way back to the start corner: ") + e.what() + switch_note(machine.status()) +
-                                " The cut was finished; the position will be found again before the next move.");
+            report_stop(ui, std::string("On the way back to the origin: ") + e.what() + switch_note(machine.status()) +
+                                " The tube was finished; the next job calibrates first.");
         }
-    }
-
-    void Session::make_ready() {
-        while (true) {
-            try {
-                if (machine.stop_switch_pressed()) {
-                    ui.say("The stop switch is pressed. Release it.");
-                    if (!ui.confirm("Is the stop switch released?")) {
-                        throw Quit {};
-                    }
-                    continue;
-                }
-                Status status = machine.status();
-                if (!status.alarmed() && !machine.needs_homing) {
-                    return;
-                }
-                ui.say("The machine goes to the start corner first (switches B and C): the tool moves back from the tube, then along it.");
-                if (!ui.confirm("Is everything clear of the tool? Go to the start corner now?")) {
-                    throw Quit {};
-                }
-                if (status.alarmed()) {
-                    machine.recover();
-                }
-                machine.home();
-                ui.say("At the start corner.");
-                return;
-            } catch (const Stopped& problem) {
-                // A failed homing (switch not found, still pressed, another switch pressed) is a
-                // warning; Stop during homing is the operator's and only a message.
-                report_stop(ui, problem.what() + switch_note(machine.status()));
-                if (!ui.confirm("Try again?")) {
-                    throw Quit {};
-                }
-            } catch (const MachineError& problem) {
-                ui.say(problem.what());
-                if (!ui.confirm("Try again?")) {
-                    throw Quit {};
-                }
-            }
-        }
-    }
-
-    double locate(Machine& machine, const CutSettings& settings, Ui& ui) {
-        // After a stop the controller may still be in alarm, and some alarms (the stop input,
-        // switch A outside a probing move) refuse homing until a reset: recover first, so that
-        // Locate alone brings the machine back (2026-11-27; it used to need Reset first).
-        if (machine.status().alarmed()) {
-            machine.recover();
-        }
-        ui.say("Locating: the tool goes back to switch B, then along the tube to switch C.");
-        machine.home();
-        ui.say("At switch C. Now along the tube to switch A, to measure the length.");
-        // While Z travels, keep the tool a little toward the tube, clear of switch B.
-        const double clear_y = settings.y_toward_tube * 5.0;
-        std::string  travel  = fixed(settings.jog_feed_mm_per_min, 1);
-        double       a_z     = settings.z_cut_direction * settings.z_search_mm;
-        machine.run({ "G21 G90", "G1 Y" + fixed(clear_y, 3) + " F" + travel, "G38.2 Z" + fixed(a_z, 3) + " F" + travel });
-        Status s = machine.status();
-        if (!s.has_mpos || s.mpos.size() < 3) {
-            throw MachineError("The controller did not report its position at switch A.");
-        }
-        double length = std::fabs(s.mpos[2]);
-        ui.say(format("Switch A is %.1f mm from switch C.", length));
-        // Back to the zero point by finding switch C again: the tool goes back along the tube
-        // until switch C is touched, wherever that is (2026-11-24: a plain move back went past
-        // C when steps were lost, and switch C touched during a plain move is a hard-limit alarm).
-        // Back to the zero point: Z to 0 (Y stays clear of switch B meanwhile), then Y to 0.
-        // Reaching 0 ends it. 0 is 2 mm short of switches B and C (their pull-off), so a switch
-        // touched on the way means lost steps: a warning. The length is measured all the same.
-        ui.say("Back to the zero point (bottom left).");
-        try {
-            machine.run({ "G1 Z0.000 F" + travel, "G1 Y0.000 F" + travel });
-            ui.say("Located: at the zero point.");
-        } catch (const Stopped& e) {
-            if (ui.stopped_on_purpose()) {
-                throw;  // the operator's stop: the caller says so
-            }
-            ui.warn(std::string("On the way back to the zero point: ") + e.what() + switch_note(machine.status()) +
-                    " The length was measured; the position is found again before the next move.");
-            machine.recover();
-        }
-        return length;
     }
 
     std::string switch_note(const Status& s) {

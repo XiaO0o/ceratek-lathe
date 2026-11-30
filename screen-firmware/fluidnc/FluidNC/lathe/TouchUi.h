@@ -1,9 +1,14 @@
-// Ceratek lathe screen: the touchscreen side of the guided sequence.
+// Ceratek lathe screen: the touchscreen, as Kou designed it (2026-11-30: Ceratek-DEMO.html, made
+// at 320 x 240 and scaled here to the 480 x 320 screen; the flow from the group's discussion).
 //
-// The guided sequence (core/Session, a port of session.py) runs on its own task and talks to
-// the operator only through the Ui interface: say, ask, ask_number, confirm. TouchUi turns
-// each of those into a screen -- a message list, a yes/no question, a numeric keypad, or the
-// jog pad for touching off -- and hands the operator's answer back.
+// Pages: the boot screen, the calibration (by itself at power-on), the main menu (Recalibration,
+// New Job, Manual Control, Preference), the six steps of a job with Abort, the manual page with
+// its arrows (and the X motor test), the preferences (spindle and gantry speed, language, beep),
+// and a page for a stop nobody planned. English or French; the fonts are made from Roboto
+// (Fonts.h).
+//
+// The job (core/Session) runs on its own task and talks to the screen only through the Ui
+// interface. The screen task draws the pages and reads the touches.
 #pragma once
 
 #include <freertos/FreeRTOS.h>
@@ -29,116 +34,157 @@ namespace lathe {
         void start();
 
         // Ui, called on the job task
-        void        say(const std::string& text) override;
-        double      ask_number(const std::string& prompt) override;
-        double      ask_value(const std::string& prompt, double initial, bool can_go_back) override;
-        Choice      choose(const std::string& prompt, const Labels& labels) override;
-        Choice      choose_or_settings(const std::string& prompt, const Labels& labels) override;
-        void        offer(const std::string& prompt, const Labels& labels) override;
-        Choice      poll_choice() override;
-        void        withdraw() override;
-        bool        aborted() override;
-        // The tube turns in every cut, and only then: no X switch to forget (2026-11-27).
-        bool        rotation_on() override { return true; }
-        bool        confirm(const std::string& prompt) override;
-        // A red WARNING line and three beeps (also called on the screen task, see watch_idle_stops)
-        void        warn(const std::string& text) override;
-        bool        stopped_on_purpose() override;
+        void     say(const std::string& text) override;
+        void     refuse(Refusal why, double value) override;
+        double   ask_number(const std::string& prompt) override;
+        bool     confirm(const std::string& prompt) override;
+        void     ask_diameters(double& current, double& target) override;
+        JogEvent next_jog() override;
+        bool     aborted() override;
+        void     warn(const std::string& text) override;  // the stop page and three beeps
+        bool     stopped_on_purpose() override;
+        bool     rotation_on() override { return true; }  // the tube turns in every cut, and only then
+        void     view(const JobView& v) override;
 
     private:
-        enum class Ask { None, Number, Confirm, Choice };
+        enum class Ask { None, Number, Confirm, Diameters };
+        enum class Page { Boot, Calibration, Menu, Position, Length, Depth, Cutting, Contact, Diameters, Result, Back, Busy, Abort, Manual, XTest, Preference, Warning };
+        enum class Style { Menu, MenuPrimary, Primary, Secondary, Jog, Key, KeyDel, Yes, No, Abort, AbortYes, Field, Language, Toggle, Choice };
+        enum class Font { R16, R18, M18, M21, M25, R30, B34, M13, COUNT };
 
         enum ButtonId {
             B_NONE = 0,
-            B_START,
-            B_LOCATE,
-            B_SPEEDS,
-            B_OK,
-            B_MENU,
-            B_SETTINGS,
-            B_RETURN,
-            B_CALIBRATE,
-            B_PAUSE,
-            B_RESUME,
+            B_RECALIBRATE,  // main menu
+            B_NEW_JOB,
+            B_MANUAL,
+            B_PREFERENCE,
+            B_WARN,  // the warning sign on the main menu
+            B_NEXT,  // the job
+            B_ABORT,
+            B_ABORT_YES,
+            B_ABORT_NO,
+            B_CONFIRM,
             B_YES,
             B_NO,
             B_KEY_0,  // B_KEY_0 .. B_KEY_9 are consecutive
             B_KEY_9 = B_KEY_0 + 9,
             B_KEY_POINT,
-            B_KEY_BACK,
-            B_KEY_OK,
-            B_PREV,  // keypad: back to the previous question
-            B_STOP,  // status bar while homing: soft reset, which ends homing and frees the motors
-            // home page and manual page
-            B_MANUAL,
-            B_BACK,
-            B_M_HOME,
-            B_M_RECOVER,
-            B_M_STEP_0,  // four manual step sizes, consecutive
-            B_M_STEP_3 = B_M_STEP_0 + 3,
-            B_M_Y_TOWARD,
-            B_M_Y_AWAY,
-            B_M_Z_ALONG,
-            B_M_Z_BACK,
-            B_XTEST,      // manual page: the X motor test page
-            B_XT_RPM_0,   // four test speeds, consecutive
+            B_KEY_DEL,
+            B_FIELD_0,  // Step 5 and the preferences: the two boxes
+            B_FIELD_1,
+            B_JOG_UP,  // the arrows
+            B_JOG_DOWN,
+            B_JOG_LEFT,
+            B_JOG_RIGHT,
+            B_MAIN_MENU,
+            B_LANGUAGE,  // preferences
+            B_BEEP,
+            B_XTEST,  // manual page
+            B_TOUCH,
+            B_STOP,  // the calibration's own stop
+            B_XT_RPM_0,  // X motor test: four speeds, consecutive
             B_XT_RPM_3 = B_XT_RPM_0 + 3,
             B_XT_PLUS1,
             B_XT_MINUS1,
             B_XT_RUN_PLUS,
             B_XT_RUN_MINUS,
             B_XT_STOP,
+            B_XT_BACK,
         };
 
-        // What the job task is asked to do: run a guided job, or one manual operation.
-        enum class Do { Job, Locate, Home, Recover, Jog, Speeds, XTest };
+        // What the job task is asked to do.
+        enum class Do { Calibrate, Job, Manual, XTest };
         struct Command {
             Do     what;
-            char   axis;
-            double distance;
+            double distance;  // X test
             double feed;
         };
 
         struct Button {
-            int         id;
-            int16_t     x, y, w, h;
+            int         id = B_NONE;
+            int16_t     x = 0, y = 0, w = 0, h = 0;
             std::string label;
-            bool        enabled;
-            uint16_t    fill;
+            bool        enabled  = true;
+            Style       style    = Style::Secondary;
+            int         icon     = -1;     // menu buttons and arrows
+            bool        selected = false;  // a chosen box or speed
+            bool        invalid  = false;  // a box whose value cannot be used
+            bool        hidden   = false;  // a touch area over a picture: not drawn
         };
+        static bool is_jog(int id) { return id >= B_JOG_UP && id <= B_JOG_RIGHT; }
 
         // job task
         static void job_task(void* self);
         void        job_loop();
-        std::string wait_answer(Ask kind, const std::string& prompt, double initial = NAN, bool can_go_back = false);
+        std::string wait_answer(Ask kind, const std::string& prompt);
 
         // screen task
         static void screen_task(void* self);
         void        screen_loop();
         void        bring_up_display();
-        void        draw_status_bar(bool force);
-        void        draw_body();
-        void        draw_button(const Button& b, bool pressed = false);
-        void        add_button(int id, int x, int y, int w, int h, const std::string& label, bool enabled = true, uint16_t fill = 0);
-        int         hit(int32_t x, int32_t y) const;
+        lgfx::LGFX_Sprite* reuse(lgfx::LGFX_Sprite*& sp, int w, int h);  // a picture kept for the next frame
+        void        load_fonts();
+        void        use(Font f);
+        Page        page_now();
+        void        draw_page(Page p);
+        void        animate(Page p);
         void        on_button(int id);
+        void        on_touch(int32_t x, int32_t y, bool down);
         void        answer(const std::string& text, bool quit = false);
-        void        draw_log(int x, int y, int w, int h);
-        void        draw_entry();
-        int         draw_wrapped(const std::string& text, int x, int y, int w, int max_lines);
-        std::vector<std::string> wrap(const std::string& text, int width);
-        void        update_beeper();     // plays the beeps warn() asked for, without waiting
-        void        watch_idle_stops();  // a stop while nothing runs: no job task sees it, so warn here
+        void        send_command(Do what, double distance = 0, double feed = 0);
+        void        update_beeper();
+        void        watch_idle_stops();
+        void        update_estop_banner(bool force);
         bool        machine_moving();
-        void        send_command(Do what, char axis = 0, double distance = 0, double feed = 0);
-        void        draw_home_page();
-        void        draw_manual_page();
-        void        draw_xtest_page();
-        void        place_map(int x, int y, int w, int h);
-        void        update_map(bool force);
-        void        draw_map(lgfx::LovyanGFX& g, int ox, int oy, int w, int h);
-        struct MapPoint;
-        MapPoint    map_point(double y_mm, double z_mm) const;
+        const char* tx(int id) const;
+
+        // drawing helpers
+        void text(const std::string& s, int x, int y, Font f, uint16_t fg, uint16_t bg, lgfx::textdatum_t datum = lgfx::top_left);
+        int  text_width(const std::string& s, Font f);
+        int  lines(const std::string& s, int x, int y, int line_h, Font f, uint16_t fg, uint16_t bg, int max_w = 0, int max_lines = 9);
+        void spaced(const std::string& s, int cx, int y, Font f, uint16_t fg, uint16_t bg, int spacing);
+        void draw_button(const Button& b, bool pressed = false);
+        void add_button(const Button& b);
+        int  hit(int32_t x, int32_t y) const;
+        void draw_icon(int icon, int x, int y, int size, uint16_t color, uint16_t bg);
+        void draw_sign(int x, int y, int size, uint16_t bg);  // the yellow warning sign
+        void draw_job_header(int number, bool abort_button = true);
+        void draw_keypad(int x, int y);
+        void draw_entry();
+        void draw_fields();
+        void draw_footer(bool next_enabled);
+
+        // pages
+        void draw_boot(uint32_t ms);
+        void draw_calibration();
+        void draw_menu();
+        void draw_position(bool along);
+        void draw_depth();
+        void draw_cutting();
+        void draw_question(Page p);  // Contact, Result, Abort
+        void draw_diameters();
+        void draw_back();
+        void draw_manual();
+        void draw_xtest();
+        void draw_preference();
+        void draw_warning();
+
+        // the pictures
+        void tube_scene(lgfx::LovyanGFX& g, int ox, int oy, int bx, int by, double k);
+        void blade(lgfx::LovyanGFX& g, double cx, double cy, double k, uint16_t bg);
+        void animate_blade(bool along, uint32_t ms);
+        void draw_cut_scene();
+        void update_cut(bool force);
+        void draw_face(double angle);
+        void draw_stripes(double angle);
+        void draw_cut_blade(int x);
+        uint16_t steel(double t);  // the tube's colour from its top (0) to its bottom (1)
+        int      mx(int x, int cx) const;  // mirrored around cx when switch C is on the left
+
+        // settings kept in flash: spindle (tube) rev/min, gantry (cut) mm/min, language, beep
+        void        load_prefs();
+        void        save_prefs();
+        CutSettings settings_now();
 
         LatheScreen& _owner;
         Display      _lcd;
@@ -148,96 +194,86 @@ namespace lathe {
         SemaphoreHandle_t       _answer_ready;
         QueueHandle_t           _commands;
         std::deque<std::string> _log;
-        uint32_t                _version  = 1;  // rises with every change the body shows
-        Ask                     _ask      = Ask::None;
+        uint32_t                _version     = 1;  // rises with every change the page shows
+        Ask                     _ask         = Ask::None;
         std::string             _prompt;
         std::string             _answer;
-        bool                    _quit     = false;
-        double                  _initial  = NAN;    // keypad: value shown when the question opens
-        bool                    _can_go_back = false;  // keypad: show the Prev button
-        uint32_t                _question = 0;      // rises with every question asked
-        bool                    _running  = false;  // a guided job is in progress
-        bool                    _busy     = false;  // a manual operation is in progress
-        bool                    _manual   = false;  // the manual page is shown
-        bool                    _xtest    = false;  // the X motor test page is shown
-        int                     _xt_rpm_index = 1;
-        TickType_t              _xt_stop_check = 0;  // after Stop: when to check that X really stopped
-        bool                    _located  = false;  // Locate has finished since power-up
-        bool                    _offered     = false;   // OK / Return shown while the machine moves
-        bool                    _with_settings = false; // the OK / Return question also has Settings
-        Labels                  _labels;                // what the OK / Return buttons say for this step
-        bool                    _abort       = false;   // the main-page button was pressed
-        Choice                  _offer_answer = Choice::None;
-        double                  _z_length = 0;      // measured switch C to switch A, mm
-        int                     _beep_request  = 0;      // beeps asked for by warn(), not yet started
-        bool                    _operator_stop = false;  // Stop during homing / X test reset: the next stop is no warning
-        bool                    _stop_handled  = false;  // the alarm now showing has been dealt with (warned, or planned)
+        bool                    _quit        = false;
+        uint32_t                _question    = 0;  // rises with every question asked
+        double                  _initial[2]  = { NAN, NAN };  // Step 5: the values shown first
+        std::string             _refusal;              // why the last value was refused (cleared by the next answer)
+        JobView                 _view;                 // the job's step and numbers
+        bool                    _running     = false;  // a job is in progress
+        bool                    _busy        = false;  // a calibration, the manual page's moves or an X test is in progress
+        bool                    _manual      = false;  // the manual page is open
+        bool                    _xtest       = false;  // the X motor test page is open
+        bool                    _pref        = false;  // the preference page is open
+        bool                    _calibrated  = false;  // calibrated since power-on, and no stop since
+        bool                    _abort       = false;  // Abort was confirmed
+        bool                    _abort_asked = false;  // the Abort page is up (the machine is held)
+        bool                    _operator_stop = false;  // Stop (calibration) or an X test reset: no warning
+        bool                    _stop_handled  = false;  // the alarm now showing has been dealt with
+        bool                    _alert       = false;    // the stop page shows once nothing runs
+        bool                    _alert_beeped = false;   // a warning (three beeps) rather than a problem
+        std::string             _alert_text;
+        int                     _beep_request = 0;
+        bool                    _boot_done   = false;   // the boot screen has been shown
+        TickType_t              _cal_done_until = 0;    // "Calibration complete" stays up until then
+        double                  _a_mm = 0;              // switch C to switch A, from the last calibration (0: unknown)
+        std::deque<JogEvent>    _jogs;                  // the arrows, for the job task
 
         // screen task only
-        std::vector<Button> _buttons;      // body buttons
-        Button              _bar_button {};  // Pause / Resume / End, in the status bar
-        Button              _menu_button {};  // "Main": back to the main page, always there off it
-        // Motor speeds, set on the Speeds page (kept in flash): tube (X) rev/min and the Y / Z
-        // travel speed mm/min. 0 until the job task has read them.
-        volatile double     _tube_rpm  = 0;
-        volatile double     _move_feed = 0;
-        // The depth step per round used last (kept in flash), offered first for the next tube;
-        // 0: config.yaml's depth_step_mm. Job task only.
-        double              _depth_step = 0;
-        void                load_speeds();
-        void                save_speeds();
-        void                remember_depth_step(double step);
-        CutSettings         settings_now();
-        // buzzer and the idle watch, screen task only
-        int                 _beeps_left  = 0;
-        bool                _beep_on     = false;
-        TickType_t          _beep_next   = 0;
-        bool                _watch_valid = false;  // a status has been seen
-        bool                _watch_alarm = false;  // the last status seen was Alarm
+        Page                _page = Page::Boot;
         uint32_t            _drawn_version = 0;
-        std::string         _drawn_bar;
-        TickType_t          _last_release = 0;  // last motor release asked for in alarm
-        std::string         _entry;        // keypad value
-        uint32_t            _entry_question = 0;  // the question _entry belongs to
-        int                 _m_step_index = 1;  // manual jog step, index into MANUAL_STEPS
-        bool                _want_calibration = false;
-        volatile bool       _want_map_reset   = false;  // set by the job task after Reset
+        std::vector<Button> _buttons;
+        int                 _down_id   = B_NONE;  // the button the finger is on
+        TickType_t          _down_at   = 0;
+        bool                _jog_held  = false;   // an arrow held long enough to move on
+        TickType_t          _ignore_until = 0;
+        TickType_t          _anim_next = 0;
+        bool                _estop_shown = false;
+        std::string         _entry;               // the keypad's value (Step 3)
+        uint32_t            _entry_question = 0;
+        std::string         _field[2];            // Step 5 / preferences: the two boxes
+        int                 _field_sel = 0;
+        uint32_t            _field_question = 0;
+        std::string         _pref_error;
+        int                 _xt_rpm_index = 1;
+        TickType_t          _xt_stop_check = 0;
+        bool                _want_touch_calibration = false;
+        // the cut's picture
+        double              _cut_angle = 0;
+        double              _cut_done  = 0;       // mm of the length cut so far (never goes back)
+        double              _cut_x0    = 0;       // X when the cut's page opened: the cut starts when X turns
+        bool                _cut_x0_set = false;
+        int                 _cut_blade_x = -1;    // where the blade was last drawn
+        int                 _cut_trail_x = -1;
+        int                 _stripe_rows[3] = { -1, -1, -1 };
+        std::string         _cut_text;
+        int                 _cut_bar = -1;
+        double              _cut_key = -1;        // which cut the picture belongs to (depth and pass)
+        int                 _cal_axes_drawn = -1;
+        bool                _boot_second = false;
+        lgfx::LGFX_Sprite*  _anim_sprite  = nullptr;  // Steps 1 and 2: the blade's hint
+        lgfx::LGFX_Sprite*  _blade_sprite = nullptr;  // the cut: the blade
+        // buzzer and the idle watch
+        int                 _beeps_left = 0;
+        bool                _beep_on    = false;
+        TickType_t          _beep_next  = 0;
+        TickType_t          _click_until = 0;
+        bool                _watch_valid = false;
+        bool                _watch_alarm = false;
+        TickType_t          _last_release = 0;
+        Machine* volatile   _machine = nullptr;
 
-        // The map: a rectangle for the frame (Y across, from switch B on the left toward the
-        // tube on the right; Z up, from switch C at the bottom to switch A at the top), cross
-        // lines at the tool's position, and the path it has taken.
-        struct MapRect {
-            int  x = 0, y = 0, w = 0, h = 0;
-            bool on = false;
-        };
-        struct MapPoint {
-            int16_t y, z;  // position as thousandths of each axis's travel
-        };
-        MapRect               _map;
-        std::vector<MapPoint> _trail;               // newest last, at most TRAIL_MAX (only once located)
-        bool                  _map_located = false;
-        double                _map_ty = 0, _map_tz = 0;   // mm that the frame stands for, across and up
-        bool                  _have_pos = false;          // a position has been reported
-        double                _y_mm = 0, _z_mm = 0;       // tool, mm (from switch B / C once located)
-        // The controller's numbers are true positions only after a homing that no alarm has
-        // undone since. Otherwise moves are drawn from _anchor (the middle at power-up, or where
-        // the tool was last known), measured from _ref_y/_ref_z.
-        bool                  _pos_known = false;
-        Machine* volatile     _machine   = nullptr;  // the job task's machine (read: has it homed since its last stop?)
-        std::string           _last_state;
-        double                _ref_y = 0, _ref_z = 0;
-        MapPoint              _anchor { 500, 500 };
-        // The current move: where it started, along which axis, and when the tool last moved.
-        bool                  _seg_on = false;
-        char                  _seg_axis = 0;              // 'Y' or 'Z'
-        double                _seg_y0 = 0, _seg_z0 = 0;
-        TickType_t            _last_motion = 0;
-        // What the map last showed, to redraw only on a change.
-        MapPoint              _drawn_point { -1, -1 };
-        double                _drawn_dist  = -1;
-        size_t                _trail_drawn = 0;
-        lgfx::LGFX_Sprite*    _map_sprite  = nullptr;  // drawn off screen, then copied: no flicker
-        int                   _sprite_w = 0, _sprite_h = 0;
+        // settings (screen and job task; written only with nothing moving)
+        volatile double _tube_rpm = 0;
+        volatile double _cut_feed = 0;
+        volatile int    _lang     = 0;  // 0 English, 1 French
+        volatile bool   _beep     = false;
+
+        lgfx::PointerWrapper _font_data[int(Font::COUNT)];
+        lgfx::VLWfont        _fonts[int(Font::COUNT)];
     };
 
 }  // namespace lathe

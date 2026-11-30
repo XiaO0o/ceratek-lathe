@@ -12,6 +12,7 @@
 // answers neither ok nor error, so every wait also watches the status report.
 #pragma once
 
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -66,10 +67,21 @@ namespace lathe {
         // pressed"), from the status and the newest alarm after `mark`.
         std::string stop_reason(const Status& s, size_t mark = 0) const;
 
+        // Abort on the screen (2026-11-30). While hold_requested() is true nothing new is sent
+        // (the screen has already held the moving machine and asks the operator). When
+        // stop_requested() turns true, whatever is waited on ends: the machine is held, reset once
+        // the hold is complete (the position is kept), and Stopped is thrown.
+        std::function<bool()> hold_requested;
+        std::function<bool()> stop_requested;
+        // Feed hold, then a reset once the machine stands (Hold:0): no move is left, and the
+        // position is kept. Homing cannot be held: a reset ends it and the position with it.
+        void stop_kept(double timeout_s = 5.0);
+
         GrblLink& link;
         bool      needs_homing = true;  // until a homing cycle has finished in this session
 
     private:
+        void check_stop();
         void require_idle();
         void command(const std::string& line, double timeout_s = -1, const std::string& what = "", bool from_alarm = false);
         void wait_until_idle(double timeout_s);

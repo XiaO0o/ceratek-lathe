@@ -39,6 +39,63 @@ vectors.txt) is gone. The turning tube axis is added later.
 - X goes up to 180 rev/min, and the cut uses 180 by default. On the desk (stand-in motor, no
   load) 200 ran for 6 minutes without trouble, and 240 shook too much.
 
+**2026-11-29 (Kou's review):**
+- Three looks, so that setting and running cannot be mixed up:
+  - Dark blue while setting: the home page, the keypad, Yes / No, Ready to cut.
+  - An amber frame and bar with a red STOP while the machine works: Locate, and a job's homing, depth rounds, length, cut
+    and way back. The bar says what it is doing (`CUTTING  tube 180 rev/min`). STOP ends Locate or the
+    job at once with a reset, as Main does, also between two moves.
+  - Red after a stop nobody planned, once the machine has stopped: the warning, Home page and Locate.
+- A picture for each step of a job:
+  - The depth round: the tool coming up to the tube, the depth, `Deeper +1 mm` / Settings / Depth OK.
+  - The length: the length so far, and the tool moving toward A.
+  - Ready to cut: where on the tube, and length, depth, time, tube speed, feed and turns.
+  - The cut: the tube turning, the part already cut, the progress and time left, and a big Pause / Resume.
+  - After a tube: Tube finished, with Home page and Next tube.
+- The map is drawn as the operator sees the machine: the tube across (switch C left, A right), the
+  tool below it, switch B at the bottom. `map_c_on_left` and `map_tube_on_top` in the config turn
+  it round.
+- The map and the live pictures are drawn off screen in 4-bit sprites with 16 colours of their
+  own: exact colours (an 8-bit sprite turns the dark blues black) and half the memory.
+- The job tells the screen its step and numbers through `Ui::view(JobView)` (`lathe/core/Session.h`);
+  a host test checks the steps and numbers of a whole job and of Locate.
+- X goes up to 200 rev/min. This was chosen after the speed tests with the driver current set to 1 A (12 V).
+  The cut still uses 180 by default. The motors stay powered when idle (`idle_ms: 255`).
+
+
+**2026-11-30: Kou's interface and flow** (the mock-up Ceratek-DEMO.html, 320 x 240, scaled to
+the 480 x 320 screen; the details from the group's discussion):
+- Power-on: a boot screen, then the machine calibrates by itself, shown as X / Y / Z ticks: Y to
+  switch B, Z to switch C, along the tube to switch A (the C-to-A distance; the arrows and the
+  cut then stop 1 mm short of A), and back to the origin. Then the main menu: Recalibration, New
+  Job, Manual Control, Preference. A warning sign lights on the menu when the machine is not
+  calibrated.
+- New Job (`lathe/core/Session.h`), with Abort and "Step n / 6" on every page:
+  - Step 1: up / down to the start end of the tube. Step 2: left / right to the far end: the length.
+    The arrows stop 1 mm short of A; should A be touched all the same, the length ends there and
+    the machine calibrates again and goes back.
+  - Step 3: how much deeper the next cut goes, then the cut (in, along the length while the
+    tube turns, out, back to the start end).
+  - Step 4: does the blade touch? No: Step 3 again.
+  - Step 5: the diameter now and the one wanted. The difference on the radius is cut, split into
+    cuts of at most `max_pass_mm`.
+  - Step 6: at the target? No: Step 5 again. Yes: back to the origin.
+  - The arrows: a tap moves 0.1 mm (Y) or 1 mm (Z); held, they move until let go, faster after
+    1.5 s but never toward the tube.
+- Abort: a feed hold at once and a question. Yes: once the hold is complete, a reset, which keeps
+  the position (`Machine::stop_kept`). While the question is up nothing new is sent.
+- Preference: spindle speed (tube rev/min), gantry speed (cutting feed mm/min), English or
+  French, a click on each button (warnings always beep). Kept in flash.
+- The motors are released 250 ms after a move again (`idle_ms: 250`): held at 1 A they got hot.
+- X's `max_rate` is 300 rev/min for now, raised for more tests at 300; in the first try on
+  2026-11-30 the motor did not turn at 300, still to be checked. Cuts turn the tube at the
+  spindle speed of the Preference page (180 by default).
+- The fonts are smooth (VLW) and made from Roboto with only the letters used (`tools/make_fonts.py`,
+  `fonts/NOTICE`), since LovyanGFX's own fonts have no French letters.
+- Gone: the dark blue / amber / red looks of 2026-11-29, Locate (the calibration now does B, C
+  and A), the depth rounds without cutting, the map, the per-tube speed questions, Ready to cut and Tube finished. Config: `max_pass_mm`
+  replaces `depth_step_mm`; `switch_c_on_right` replaces the two map settings (switch C is at the
+  right end of the tube as the operator sees it, as on the machine).
 
 FluidNC v4.1.1 plus one added module, `lathe_screen`, that drives the MKS TS35-R on the MKS
 DLC32 and runs the operator's guided sequence on the controller, so the lathe can be used

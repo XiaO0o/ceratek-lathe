@@ -1,0 +1,9 @@
+The touchscreen's fonts (fluidnc/FluidNC/lathe/Fonts.cpp) are made by tools/make_fonts.py from
+Roboto Regular, Medium and Bold.
+
+Roboto: Copyright 2011 Google Inc. All Rights Reserved. Licensed under the Apache License,
+Version 2.0 (LICENSE-Apache-2.0.txt in this folder; https://www.apache.org/licenses/LICENSE-2.0).
+"Roboto" is a trademark of Google.
+
+Changes: each font holds only the letters the screen uses, as anti-aliased bitmaps in the VLW
+format (one size per font).
