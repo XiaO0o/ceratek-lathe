@@ -15,7 +15,8 @@
 //             length, then the blade comes back out and to the start end.
 //     Step 4  does the blade touch the tube? No: Step 3 again. Yes: Step 5.
 //     Step 5  the outer diameter now (measured with a caliper) and the one wanted. The blade goes
-//             in by half the difference, in cuts no deeper than max_pass_mm each.
+//             in by half the difference, in cuts no deeper than max_pass_mm each. The same
+//             diameter twice: no cut, and the question of Step 6 at once (2026-12-01).
 //     Step 6  at the target? No: Step 5 again. Yes: back to the origin, and the job is done.
 //   Abort, at any time in the job: the screen holds the machine and asks; yes ends the job.
 //   The arrows (Steps 1 and 2, the manual page): a tap moves a small step; holding moves on,
@@ -52,7 +53,7 @@ namespace lathe {
         MoreThanOneCut,   // Step 3: more than max_pass_mm
         NoRoom,           // Steps 3 and 5: the blade cannot go that far toward the tube
         Missing,          // Step 5: a diameter is empty or not above 0
-        TargetNotSmaller, // Step 5: the target is not smaller than the diameter now
+        TargetNotSmaller, // Step 5: the target is larger than the diameter now (the same: Step 6 at once)
         LengthTooShort,   // Step 2: the blade was hardly moved along the tube
     };
     std::string describe(Refusal why, double value);  // in English, for the log and the tests

@@ -774,8 +774,8 @@ TEST(test_a_cut_beyond_the_travel_of_y_is_refused) {
     CHECK_EQ(r.session.result.cuts, 3);
 }
 
-TEST(test_step_5_refuses_a_target_not_smaller_and_splits_a_deep_cut) {
-    SessionRig r({ "0.5", "y", "20/20", "/19", "20/17", "y" });
+TEST(test_step_5_refuses_a_larger_target_and_splits_a_deep_cut) {
+    SessionRig r({ "0.5", "y", "20/21", "/19", "20/17", "y" });
     CutResult  res = r.session.run();
     CHECK((r.ui.refused == std::vector<Refusal> { Refusal::TargetNotSmaller, Refusal::Missing }));
     // 3 mm off the diameter = 1.5 mm on the radius, at most 1 mm a cut: two cuts of 0.75 mm
@@ -803,6 +803,40 @@ TEST(test_no_at_step_6_measures_again_with_both_values_shown) {
     CHECK_NEAR(r.ui.shown[1].second, 19.0, 1e-9);
     CHECK_NEAR(res.depth_mm, 0.5 + 0.5 + 0.1, 1e-9);
     CHECK_EQ(res.cuts, 3);
+}
+
+TEST(test_the_same_diameter_twice_asks_step_6_at_once_and_yes_ends_the_job) {
+    // Step 5 20 and 20 mm (2026-12-01): no cut, the question of Step 6 straight away; yes ends the job
+    SessionRig r({ "0.5", "y", "20/20", "y" });
+    CutResult  res = r.session.run();
+    CHECK(res.done);
+    CHECK_EQ(res.cuts, 1);  // only the cut of Step 3
+    CHECK_NEAR(res.depth_mm, 0.5, 1e-9);
+    CHECK_NEAR(res.target_od, 20.0, 1e-9);
+    CHECK(r.ui.refused.empty());
+    using S        = JobView::Step;
+    const size_t n = r.ui.views.size();
+    std::vector<std::pair<S, int>> tail;
+    for (size_t i = n - 3; i < n; i++) {
+        tail.push_back({ r.ui.views[i].step, r.ui.views[i].number });
+    }
+    CHECK((tail == std::vector<std::pair<S, int>> { { S::Diameters, 5 }, { S::Result, 6 }, { S::Back, 0 } }));
+    CHECK_NEAR(r.ui.views[n - 2].current_od, 20.0, 1e-9);
+    CHECK_NEAR(r.ui.views[n - 2].target_od, 20.0, 1e-9);
+    CHECK_EQ(r.board.executed.back(), std::string("G1 Z0.000 F120.0"));  // back at the origin
+}
+
+TEST(test_no_after_the_same_diameter_twice_is_step_5_again) {
+    SessionRig r({ "0.5", "y", "20/20", "n", "20/19", "y" });
+    CutResult  res = r.session.run();
+    CHECK(res.done);
+    CHECK_EQ(res.cuts, 2);  // Step 3, then one cut of Step 5
+    CHECK_EQ(r.ui.shown.size(), size_t(2));
+    CHECK_NEAR(r.ui.shown[1].first, 20.0, 1e-9);  // as typed before
+    CHECK_NEAR(r.ui.shown[1].second, 20.0, 1e-9);
+    CHECK_NEAR(res.depth_mm, 0.5 + 0.5, 1e-9);
+    CHECK_NEAR(res.target_od, 19.0, 1e-9);
+    CHECK(r.ui.refused.empty());
 }
 
 TEST(test_taps_move_small_steps_and_holding_moves_until_let_go) {
