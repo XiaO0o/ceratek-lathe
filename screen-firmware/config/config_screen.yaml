@@ -44,7 +44,7 @@ axes:
 
   x:                                     # tube rotation
     steps_per_mm: 3200.000               # 200 steps x 16 microsteps = 1 revolution per unit (T4)
-    max_rate_mm_per_min: 300.000         # 2026-11-29: raised from 200 to 300 at the user's request, for another 300 rev/min test (driver current 1 A, 12 V). Before: 200 (chosen after the speed tests at 1 A); 180 on 2026-11-27 (200 smooth, 240 shook; T6 lost steps from 300)
+    max_rate_mm_per_min: 240.000         # 2026-12-01: the spindle's upper limit, 240 rev/min (the X test and the Preference page refuse more). Before: 300 for tests (2026-11-29; it did not turn at 300 on 2026-11-30), 200 (speed tests at 1 A, 12 V), 180 on 2026-11-27 (200 smooth, 240 shook; T6 lost steps from 300)
     acceleration_mm_per_sec2: 2.000      # BENCH: 2 rev/s^2
     max_travel_mm: 1000000.000           # unused: this axis turns without end
     soft_limits: false
@@ -193,3 +193,8 @@ lathe_screen:
   # switch A at the left (2026-11-30, as on the machine and in Kou's pictures). false: the other
   # way round; the pictures and the left / right arrows turn round with it.
   switch_c_on_right: true
+
+  # The X-motor test (Manual Control): its Clockwise button turns X forward (+, the way the tube
+  # turns in a cut). Watch the tube once: if Clockwise turns it counter-clockwise as the operator
+  # sees it, write false.
+  x_forward_clockwise: true

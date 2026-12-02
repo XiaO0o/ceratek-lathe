@@ -462,8 +462,9 @@ public:
     }
     std::vector<std::pair<double, double>> shown;  // what Step 5 showed first, each time
     // The arrows: each look takes the next of `jogs`: "Y+" / "Y-" / "Z+" / "Z-" a tap, with
-    // "hold" added holding, "release", "next", "wait" (nothing new). With none left the
-    // operator presses Next; after a few of those in a row, the operator walks away.
+    // "hold" added holding, "release", "next", "zero" (Back to zero), "wait" (nothing new).
+    // With none left the operator presses Next; after a few of those in a row, the operator
+    // walks away.
     JogEvent next_jog() override {
         JogEvent e;
         if (jogs.empty()) {
@@ -480,6 +481,8 @@ public:
         }
         if (j == "next") {
             e.kind = JogEvent::Kind::Next;
+        } else if (j == "zero") {
+            e.kind = JogEvent::Kind::Origin;  // the manual page's Back to zero
         } else if (j == "release") {
             e.kind = JogEvent::Kind::Release;
         } else if (j != "wait") {
@@ -628,12 +631,16 @@ TEST(test_calibration_finds_b_then_c_then_a_and_goes_back_to_the_origin) {
     CHECK_EQ(r.board.executed[n - 2], std::string("G1 Z0.000 F480.0"));
     CHECK_EQ(r.board.executed[n - 1], std::string("G1 Y0.000 F480.0"));
     CHECK(!r.machine.needs_homing);
-    std::vector<int> axes;
+    // the screen ticks Y (switch B), Z1 (C) and Z2 (A) as each is found, then the origin
+    std::vector<int>  found;
+    std::vector<bool> origin;
     for (auto& v : r.ui.views) {
         CHECK(v.step == JobView::Step::Calibrating);
-        axes.push_back(v.axes_done);
+        found.push_back(v.switches_found);
+        origin.push_back(v.at_origin);
     }
-    CHECK((axes == std::vector<int> { 0, 1, 2, 3 }));
+    CHECK((found == std::vector<int> { 0, 1, 2, 3, 3 }));
+    CHECK((origin == std::vector<bool> { false, false, false, false, true }));
     CHECK_NEAR(r.ui.views.back().length_mm, 180.0, 1e-9);  // the screen learns where A is
 }
 
@@ -716,16 +723,17 @@ TEST(test_the_job_tells_the_screen_each_step_with_its_number) {
     SessionRig r({ "0.5", "y", "20/19", "y" });
     r.session.run();
     using S = JobView::Step;
+    // the calibration first: at the start, after switches B, C and A, and back at the origin
     std::vector<std::pair<S, int>> want = { { S::Calibrating, 0 }, { S::Calibrating, 0 }, { S::Calibrating, 0 }, { S::Calibrating, 0 },
-                                            { S::Position, 1 },    { S::Length, 2 },      { S::Depth, 3 },       { S::Cutting, 3 },
-                                            { S::Contact, 4 },     { S::Diameters, 5 },   { S::Cutting, 5 },     { S::Result, 6 },
-                                            { S::Back, 0 } };
+                                            { S::Calibrating, 0 }, { S::Position, 1 },    { S::Length, 2 },      { S::Depth, 3 },
+                                            { S::Cutting, 3 },     { S::Contact, 4 },     { S::Diameters, 5 },   { S::Cutting, 5 },
+                                            { S::Result, 6 },      { S::Back, 0 } };
     std::vector<std::pair<S, int>> got;
     for (auto& v : r.ui.views) {
         got.push_back({ v.step, v.number });
     }
     CHECK(got == want);
-    const JobView& cut = r.ui.views[7];
+    const JobView& cut = r.ui.views[8];
     CHECK_NEAR(cut.depth_mm, 0.5, 1e-9);
     CHECK_NEAR(cut.pass_mm, 0.5, 1e-9);
     CHECK_EQ(cut.pass, 1);
@@ -733,7 +741,7 @@ TEST(test_the_job_tells_the_screen_each_step_with_its_number) {
     CHECK_NEAR(cut.length_mm, std::fabs(cut.z_end - cut.z_start), 1e-9);
     CHECK_NEAR(cut.tube_rpm, 60.0, 1e-9);
     CHECK_NEAR(cut.feed, 60.0, 1e-9);
-    const JobView& result = r.ui.views[11];
+    const JobView& result = r.ui.views[12];
     CHECK_NEAR(result.current_od, 20.0, 1e-9);
     CHECK_NEAR(result.target_od, 19.0, 1e-9);
 }
@@ -766,8 +774,8 @@ TEST(test_a_cut_beyond_the_travel_of_y_is_refused) {
     CHECK_EQ(r.session.result.cuts, 3);
 }
 
-TEST(test_step_5_refuses_a_target_not_smaller_and_splits_a_deep_cut) {
-    SessionRig r({ "0.5", "y", "20/20", "/19", "20/17", "y" });
+TEST(test_step_5_refuses_a_larger_target_and_splits_a_deep_cut) {
+    SessionRig r({ "0.5", "y", "20/21", "/19", "20/17", "y" });
     CutResult  res = r.session.run();
     CHECK((r.ui.refused == std::vector<Refusal> { Refusal::TargetNotSmaller, Refusal::Missing }));
     // 3 mm off the diameter = 1.5 mm on the radius, at most 1 mm a cut: two cuts of 0.75 mm
@@ -795,6 +803,40 @@ TEST(test_no_at_step_6_measures_again_with_both_values_shown) {
     CHECK_NEAR(r.ui.shown[1].second, 19.0, 1e-9);
     CHECK_NEAR(res.depth_mm, 0.5 + 0.5 + 0.1, 1e-9);
     CHECK_EQ(res.cuts, 3);
+}
+
+TEST(test_the_same_diameter_twice_asks_step_6_at_once_and_yes_ends_the_job) {
+    // Step 5 20 and 20 mm (2026-12-01): no cut, the question of Step 6 straight away; yes ends the job
+    SessionRig r({ "0.5", "y", "20/20", "y" });
+    CutResult  res = r.session.run();
+    CHECK(res.done);
+    CHECK_EQ(res.cuts, 1);  // only the cut of Step 3
+    CHECK_NEAR(res.depth_mm, 0.5, 1e-9);
+    CHECK_NEAR(res.target_od, 20.0, 1e-9);
+    CHECK(r.ui.refused.empty());
+    using S        = JobView::Step;
+    const size_t n = r.ui.views.size();
+    std::vector<std::pair<S, int>> tail;
+    for (size_t i = n - 3; i < n; i++) {
+        tail.push_back({ r.ui.views[i].step, r.ui.views[i].number });
+    }
+    CHECK((tail == std::vector<std::pair<S, int>> { { S::Diameters, 5 }, { S::Result, 6 }, { S::Back, 0 } }));
+    CHECK_NEAR(r.ui.views[n - 2].current_od, 20.0, 1e-9);
+    CHECK_NEAR(r.ui.views[n - 2].target_od, 20.0, 1e-9);
+    CHECK_EQ(r.board.executed.back(), std::string("G1 Z0.000 F120.0"));  // back at the origin
+}
+
+TEST(test_no_after_the_same_diameter_twice_is_step_5_again) {
+    SessionRig r({ "0.5", "y", "20/20", "n", "20/19", "y" });
+    CutResult  res = r.session.run();
+    CHECK(res.done);
+    CHECK_EQ(res.cuts, 2);  // Step 3, then one cut of Step 5
+    CHECK_EQ(r.ui.shown.size(), size_t(2));
+    CHECK_NEAR(r.ui.shown[1].first, 20.0, 1e-9);  // as typed before
+    CHECK_NEAR(r.ui.shown[1].second, 20.0, 1e-9);
+    CHECK_NEAR(res.depth_mm, 0.5 + 0.5, 1e-9);
+    CHECK_NEAR(res.target_od, 19.0, 1e-9);
+    CHECK(r.ui.refused.empty());
 }
 
 TEST(test_taps_move_small_steps_and_holding_moves_until_let_go) {
@@ -971,19 +1013,93 @@ TEST(test_the_manual_page_calibrates_first_then_follows_the_arrows) {
     CHECK_EQ(j[1], std::string("$J=G91 Y0.1000 F120"));
 }
 
-TEST(test_the_x_test_run_is_one_jog_short_enough_for_fluidnc_and_is_refused_in_alarm) {
-    Rig r;
-    r.lathe.spin(30);
-    // At most 1000 turns: one jog of 100000 turns crawled and could not be stopped (2026-11-27)
-    CHECK_EQ(r.board.executed.back(), std::string("$J=G91 G21 X1000.0000 F30"));
-    r.lathe.jog_cancel();
-    r.lathe.spin(10, -1);  // the X test runs it backward too
-    CHECK_EQ(r.board.executed.back(), std::string("$J=G91 G21 X-1000.0000 F10"));
-    r.lathe.jog_cancel();
-    CHECK_EQ(r.lathe.status().state, std::string("Idle"));
+TEST(test_back_to_zero_takes_the_blade_out_then_along_to_the_origin_of_the_last_calibration) {
+    SessionRig r({});
+    // about 4 mm toward the tube and 6 mm along it, then Back to zero
+    std::vector<std::string> jogs = { "Y+hold", "wait", "wait", "wait", "release", "Z+hold", "wait", "wait", "wait", "wait", "wait", "release", "zero" };
+    for (int i = 0; i < 40; i++) {
+        jogs.push_back("wait");
+    }
+    jogs.push_back("next");
+    r.ui.jogs = jogs;
+    manual_moves(r.machine, SETTINGS, r.ui);  // calibrates first: that sets the zero
+    CHECK((r.board.homings == std::vector<std::string> { "$HY", "$HZ" }));  // and only that: no homing to go back
+    auto j = r.lines_with("$J=G90");
+    CHECK(j.size() >= 4);
+    CHECK_EQ(j[j.size() - 2], std::string("$J=G90 G21 Y0.0000 F480"));  // out from the tube first,
+    CHECK_EQ(j.back(), std::string("$J=G90 G21 Z0.0000 F480"));          // then along it
+    Status s = r.machine.status();
+    CHECK_NEAR(s.mpos[1], 0.0, 1e-9);
+    CHECK_NEAR(s.mpos[2], 0.0, 1e-9);
+    // the screen shows the way back (its button turns into Stop), then the arrows again
+    size_t n = r.ui.views.size();
+    CHECK(r.ui.views[n - 2].step == JobView::Step::Back);
+    CHECK(r.ui.views[n - 1].step == JobView::Step::None);
+    CHECK(r.ui.heard("the blade is at the origin"));
+}
 
-    Rig locked(true);  // start-up alarm: the tube may not turn before homing
-    CHECK(contains(expect_throw<MachineError>([&] { locked.lathe.spin(30); }), "alarm"));
+TEST(test_back_to_zero_pressed_again_stops_the_blade_where_it_is) {
+    SessionRig r({});
+    calibrate(r.machine, SETTINGS, r.ui);
+    std::vector<std::string> jogs = { "Z+hold" };
+    for (int i = 0; i < 10; i++) {
+        jogs.push_back("wait");
+    }
+    // Y is at 0 already, so only Z goes back; stopped on the way, then a tap works again
+    for (auto w : { "release", "zero", "wait", "wait", "zero", "Y+", "wait", "next" }) {
+        jogs.push_back(w);
+    }
+    r.ui.jogs = jogs;
+    int cancels_before = r.board.cancels;
+    manual_moves(r.machine, SETTINGS, r.ui);
+    CHECK(r.lines_with("$J=G90 G21 Y0").empty());
+    CHECK_EQ(r.lines_with("$J=G90 G21 Z0.0000 F480").size(), size_t(1));
+    CHECK_EQ(r.board.cancels - cancels_before, 2);  // let go of the arrow, and the stop
+    Status s = r.machine.status();
+    CHECK(s.mpos[2] > 1.0);  // stopped before the origin
+    CHECK_EQ(r.lines_with("$J=G91 Y0.1000").size(), size_t(1));
+    CHECK(r.ui.heard("Back to zero: stopped."));
+    CHECK(r.ui.views.back().step == JobView::Step::None);
+}
+
+TEST(test_back_to_zero_does_nothing_in_the_steps_of_a_job) {
+    SessionRig r({});
+    calibrate(r.machine, SETTINGS, r.ui);
+    r.ui.jogs = { "Y+", "wait", "zero", "wait", "wait", "next" };
+    arrows(r.machine, SETTINGS, r.ui, "Y");  // as in Step 1
+    CHECK(r.lines_with("$J=G90").empty());
+    CHECK_NEAR(r.machine.status().mpos[1], 0.1, 1e-9);
+}
+
+TEST(test_the_x_test_turns_x_alone_at_the_speed_for_the_time_in_one_jog) {
+    Rig    r;
+    Script ui({});
+    // 240 rev/min for 60 s: 240 turns, one jog (no move may turn more than 1000: 2026-11-27)
+    CHECK_NEAR(x_test(r.lathe, 240, 60, 1, ui), 240.0, 1e-9);
+    CHECK_EQ(r.board.executed.back(), std::string("$J=G91 X240.0000 F240"));
+    CHECK_NEAR(x_test(r.lathe, 30, 10, -1, ui), 5.0, 1e-9);  // the other way: 30 rev/min for 10 s
+    CHECK_EQ(r.board.executed.back(), std::string("$J=G91 X-5.0000 F30"));
+    CHECK(ui.heard("counted -5.00 turns"));
+    CHECK(r.lathe.needs_homing);  // X alone: Y and Z are not calibrated by it
+}
+
+TEST(test_an_x_test_out_of_range_moves_nothing) {
+    Rig    r;
+    Script ui({});
+    CHECK(contains(expect_throw<MachineError>([&] { x_test(r.lathe, 60, 4, 1, ui); }), "5 to 60 s"));
+    CHECK(contains(expect_throw<MachineError>([&] { x_test(r.lathe, 60, 61, 1, ui); }), "5 to 60 s"));
+    CHECK(contains(expect_throw<MachineError>([&] { x_test(r.lathe, 0.5, 10, 1, ui); }), "at least 1 rev/min"));
+    CHECK(contains(expect_throw<MachineError>([&] { x_test(r.lathe, 1200, 60, 1, ui); }), "more than one move"));
+    CHECK(r.board.executed.empty());
+}
+
+TEST(test_the_x_test_unlocks_the_start_up_alarm_first) {
+    Rig    locked(true);  // start-up alarm
+    Script ui({});
+    x_test(locked.lathe, 60, 5, 1, ui);
+    CHECK_EQ(locked.board.executed.back(), std::string("$J=G91 X5.0000 F60"));
+    CHECK(ui.heard("controller unlocked"));
+    CHECK(locked.lathe.needs_homing);  // Y and Z still need calibrating
 }
 
 TEST(test_the_pressed_switches_are_named_from_the_inputs) {

@@ -5,7 +5,8 @@
 //   position is not known): the tube's axis X has no switch; Y goes back to switch B, then Z
 //   along the tube to switch C (that corner is the origin), then along the tube to switch A to
 //   find how far apart C and A are (the group's order, B, C, A; 2026-11-30), and back to the
-//   origin. From then on the arrows and the cut stop just short of A.
+//   origin. The screen shows the three switches as Y, Z1 and Z2 (2026-12-01). From then on the
+//   arrows and the cut stop just short of A.
 //   New Job:
 //     Step 1  the operator moves the blade (up / down: Y) to the start end of the tube, close to it.
 //     Step 2  then along the tube (left / right: Z) to its far end: that is the length.
@@ -14,7 +15,8 @@
 //             length, then the blade comes back out and to the start end.
 //     Step 4  does the blade touch the tube? No: Step 3 again. Yes: Step 5.
 //     Step 5  the outer diameter now (measured with a caliper) and the one wanted. The blade goes
-//             in by half the difference, in cuts no deeper than max_pass_mm each.
+//             in by half the difference, in cuts no deeper than max_pass_mm each. The same
+//             diameter twice: no cut, and the question of Step 6 at once (2026-12-01).
 //     Step 6  at the target? No: Step 5 again. Yes: back to the origin, and the job is done.
 //   Abort, at any time in the job: the screen holds the machine and asks; yes ends the job.
 //   The arrows (Steps 1 and 2, the manual page): a tap moves a small step; holding moves on,
@@ -35,9 +37,10 @@ namespace lathe {
     // The job was ended (Abort, or leaving the page).
     struct Quit {};
 
-    // What the operator did with the arrows since the screen was last asked.
+    // What the operator did with the arrows since the screen was last asked. Origin: the manual
+    // page's Back to zero (pressed again while the blade goes back: stop there).
     struct JogEvent {
-        enum class Kind { None, Tap, Hold, Release, Next };
+        enum class Kind { None, Tap, Hold, Release, Next, Origin };
         Kind kind = Kind::None;
         char axis = 0;  // 'Y' or 'Z'
         int  dir  = 0;  // +1 toward the tube (Y) or toward the far end, switch A (Z); -1 back
@@ -50,7 +53,7 @@ namespace lathe {
         MoreThanOneCut,   // Step 3: more than max_pass_mm
         NoRoom,           // Steps 3 and 5: the blade cannot go that far toward the tube
         Missing,          // Step 5: a diameter is empty or not above 0
-        TargetNotSmaller, // Step 5: the target is not smaller than the diameter now
+        TargetNotSmaller, // Step 5: the target is larger than the diameter now (the same: Step 6 at once)
         LengthTooShort,   // Step 2: the blade was hardly moved along the tube
     };
     std::string describe(Refusal why, double value);  // in English, for the log and the tests
@@ -61,7 +64,10 @@ namespace lathe {
         enum class Step { None, Calibrating, Position, Length, Depth, Cutting, Contact, Diameters, Result, Back };
         Step   step      = Step::None;
         int    number    = 0;  // the step's number on the screen (1 to 6); 0 outside the six
-        int    axes_done = 0;  // Calibrating: 1 X (it has no switch), 2 and Y (switch B), 3 and Z (switches C and A, back at the origin)
+        // Calibrating: the switches found so far, in the screen's three boxes (2026-12-01): 1 Y
+        // (switch B), 2 and Z1 (switch C), 3 and Z2 (switch A). X, the tube, has no switch.
+        int    switches_found = 0;
+        bool   at_origin = false;  // Calibrating: back at the origin, the calibration is complete
         double depth_mm  = 0;  // the depth of the last cut (Cutting: of this one), from the Step 1 position
         double pass_mm   = 0;  // Cutting: how much deeper this cut goes than the one before
         int    pass      = 0;  // Cutting: this cut, of
@@ -139,12 +145,30 @@ namespace lathe {
     double calibrate(Machine& machine, const CutSettings& settings, Ui& ui);
 
     // The manual page: the arrows move Y (up / down) and Z (left / right) as in Steps 1 and 2
-    // until the operator leaves the page (JogEvent Next). Calibrates first when needed.
+    // until the operator leaves the page (JogEvent Next). Calibrates first when needed. Back to
+    // zero (JogEvent Origin, 2026-12-01) takes the blade to the origin the last calibration set:
+    // Y out from the tube to 0 first, then Z along to 0, fast. The machine keeps that zero until
+    // a stop loses the position, and then it calibrates again before any move.
     void manual_moves(Machine& machine, const CutSettings& settings, Ui& ui);
 
-    // The arrows until Next, for the axes in `axes` ("Y", "Z" or "YZ"). Throws Quit when the job
-    // is aborted, and Stopped on a stop (switch A in Step 2 is the caller's to judge).
-    void arrows(Machine& machine, const CutSettings& settings, Ui& ui, const std::string& axes);
+    // The arrows until Next, for the axes in `axes` ("Y", "Z" or "YZ"). With `origin_button`,
+    // JogEvent Origin goes back to the origin as on the manual page (the screen is told with a
+    // JobView Back, and an empty JobView once the blade is there or stopped); without it, Origin
+    // is ignored. Throws Quit when the job is aborted, and Stopped on a stop (switch A in Step 2
+    // is the caller's to judge).
+    void arrows(Machine& machine, const CutSettings& settings, Ui& ui, const std::string& axes, bool origin_button = false);
+
+    // The X-motor test (Manual Control; Kou's sketch, 2026-12-01): the tube's motor alone turns
+    // at `rpm` for `seconds`, forward (`direction` +1: +X, the way the tube turns in a cut) or
+    // backward (-1). One jog of rpm x seconds / 60 turns, which ends by itself or at a jog cancel
+    // (Stop on the screen) and keeps the position. In the start-up alarm the controller is
+    // unlocked first (Y and Z still need calibrating). Returns the turns the controller counted.
+    // Throws MachineError for a time or speed out of range (nothing moves) or X still moving,
+    // and Stopped on a stop. The screen keeps the speed under X's max_rate.
+    constexpr double XTEST_MIN_S   = 5;
+    constexpr double XTEST_MAX_S   = 60;
+    constexpr double XTEST_MIN_RPM = 1;
+    double           x_test(Machine& machine, double rpm, double seconds, int direction, Ui& ui);
 
     // " Pressed now: switch C." from a status report's Pn field (Y = B, Z = C, P = A), or "".
     std::string switch_note(const Status& s);

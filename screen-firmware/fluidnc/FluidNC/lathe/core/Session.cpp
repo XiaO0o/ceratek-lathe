@@ -29,7 +29,7 @@ namespace lathe {
             case Refusal::Missing:
                 return "Enter both diameters, each more than 0.";
             case Refusal::TargetNotSmaller:
-                return "The target must be smaller than the diameter now.";
+                return "The target is larger than the diameter now.";
             case Refusal::LengthTooShort:
                 return "Move the blade along the tube to its far end first.";
         }
@@ -75,16 +75,37 @@ namespace lathe {
         }
     }  // namespace
 
-    void arrows(Machine& m, const CutSettings& s, Ui& ui, const std::string& axes) {
-        bool holding = false;
+    void arrows(Machine& m, const CutSettings& s, Ui& ui, const std::string& axes, bool origin_button) {
+        bool holding = false;  // a jog runs: an arrow held, or the way back to the origin
         char axis    = 0;
         int  dir     = 0;
-        int  looks   = 0;  // since the held move started
+        int  looks   = 0;  // since the jog started
         bool fast    = false;
         auto start   = [&](double feed) {
             Range r = range(s, axis);
             m.jog_start(axis, dir * sign_of(s, axis) > 0 ? r.hi : r.lo, feed);
             looks = 0;
+        };
+        // Back to zero (the manual page): Y out from the tube to 0, then Z along to 0, each a jog
+        // that a jog cancel stops where it is. `back`: the axes still to go.
+        bool        going_back = false;
+        std::string back;
+        auto        back_on = [&]() {
+            while (!back.empty()) {
+                axis = back[0];
+                back.erase(0, 1);
+                if (std::fabs(position(m, axis)) > 0.0005) {
+                    m.jog_start(axis, 0.0, s.fast_feed_mm_per_min);  // away from the tube, or along it: fast
+                    holding = true;
+                    fast    = true;
+                    looks   = 0;
+                    return;
+                }
+            }
+            holding    = false;
+            going_back = false;
+            ui.view(JobView {});
+            ui.say("Back to zero: the blade is at the origin.");
         };
         while (true) {
             if (ui.aborted()) {
@@ -97,7 +118,7 @@ namespace lathe {
                 throw Quit {};
             }
             JogEvent   e       = ui.next_jog();
-            const bool allowed = e.axis != 0 && axes.find(e.axis) != std::string::npos && (e.dir == 1 || e.dir == -1);
+            const bool allowed = !going_back && e.axis != 0 && axes.find(e.axis) != std::string::npos && (e.dir == 1 || e.dir == -1);
             switch (e.kind) {
                 case JogEvent::Kind::Next:
                     if (holding) {
@@ -125,9 +146,30 @@ namespace lathe {
                     }
                     break;
                 case JogEvent::Kind::Release:
-                    if (holding) {
+                    if (holding && !going_back) {
                         m.jog_cancel();
                         holding = false;
+                    }
+                    break;
+                case JogEvent::Kind::Origin:
+                    if (!origin_button) {
+                        break;
+                    }
+                    if (going_back) {  // pressed again: the blade stops where it is
+                        m.jog_cancel();
+                        back.clear();
+                        holding    = false;
+                        going_back = false;
+                        ui.view(JobView {});
+                        ui.say("Back to zero: stopped.");
+                    } else if (!holding) {
+                        JobView v;
+                        v.step = JobView::Step::Back;
+                        ui.view(v);
+                        ui.say("Back to zero: Y out to the origin, then Z.");
+                        going_back = true;
+                        back       = "YZ";
+                        back_on();
                     }
                     break;
                 default:
@@ -141,7 +183,10 @@ namespace lathe {
                 }
                 looks++;
                 if (st.state == "Idle" && looks > 3) {
-                    holding = false;  // at the end of the axis
+                    holding = false;  // at the end of the axis, or of this part of the way back
+                    if (going_back) {
+                        back_on();
+                    }
                 } else if (!fast && looks >= FAST_AFTER_LOOKS && !(axis == 'Y' && dir > 0)) {
                     m.jog_cancel();
                     fast = true;
@@ -161,15 +206,17 @@ namespace lathe {
         if (machine.status().alarmed() || is_busy_state(machine.status().state)) {
             machine.recover();  // after a stop, and the start-up lock
         }
-        v.axes_done = 1;  // X, the tube, has no switch: nothing to find
-        ui.view(v);
+        // The screen ticks each switch as it is found: Y (B), Z1 (C), Z2 (A). X, the tube, has
+        // no switch and nothing to find.
         ui.say("Calibrating: Y back to switch B.");
         machine.home(HOMING_S, "Y");
-        v.axes_done = 2;
+        v.switches_found = 1;
         ui.view(v);
         ui.say("Calibrating: Z along the tube to switch C.");
         machine.home(HOMING_S, "Z");
         machine.needs_homing = false;  // both axes with a switch are homed (X has none)
+        v.switches_found     = 2;
+        ui.view(v);
 
         // Switch A: along the tube until it is touched. A probing move (G38.2) stops there without
         // an alarm. Meanwhile the blade stays a little toward the tube, clear of switch B.
@@ -184,6 +231,8 @@ namespace lathe {
         }
         const double length = std::fabs(s.mpos[2]);
         ui.say(format("Switch A is %.1f mm from switch C.", length));
+        v.switches_found = 3;
+        ui.view(v);
 
         // Back to the origin: Z to 0, then Y to 0. Reaching 0 ends it. 0 is 2 mm short of
         // switches B and C (their pull-off), so a switch touched on the way means lost steps.
@@ -199,7 +248,7 @@ namespace lathe {
             machine.recover();
             return length;
         }
-        v.axes_done = 3;
+        v.at_origin = true;
         v.length_mm = length;
         ui.view(v);
         ui.say("Calibrated: the blade is at the origin.");
@@ -215,7 +264,7 @@ namespace lathe {
             s.a_mm = calibrate(machine, settings, ui);
             ui.view(JobView {});  // calibrated: the page goes back to the arrows
         }
-        arrows(machine, s, ui, "YZ");
+        arrows(machine, s, ui, "YZ", true);
     }
 
     CutResult Session::run() {
@@ -249,7 +298,21 @@ namespace lathe {
                 ui.refuse(Refusal::Missing, 0);
                 continue;
             }
-            if (!(target < current)) {
+            if (target == current) {
+                // Already at the target (2026-12-01): no cut, the question of Step 6 at once. Yes
+                // ends the job as there; no is Step 5 again.
+                result.target_od = target;
+                JobView v6       = step_view(JobView::Step::Result, 6);
+                v6.depth_mm      = _depth;
+                v6.current_od    = current;
+                v6.target_od     = target;
+                ui.view(v6);
+                if (ui.confirm("Is the outer diameter at your target?")) {
+                    break;
+                }
+                continue;
+            }
+            if (target > current) {
                 ui.refuse(Refusal::TargetNotSmaller, 0);
                 continue;
             }
@@ -413,6 +476,34 @@ namespace lathe {
             report_stop(ui, std::string("On the way back to the origin: ") + e.what() + switch_note(machine.status()) +
                                 " The tube was finished; the next job calibrates first.");
         }
+    }
+
+    double x_test(Machine& m, double rpm, double seconds, int direction, Ui& ui) {
+        if (!(seconds >= XTEST_MIN_S && seconds <= XTEST_MAX_S)) {
+            throw MachineError(format("The test lasts %.0f to %.0f s.", XTEST_MIN_S, XTEST_MAX_S));
+        }
+        if (!(rpm >= XTEST_MIN_RPM)) {
+            throw MachineError(format("The speed must be at least %.0f rev/min.", XTEST_MIN_RPM));
+        }
+        const double turns = rpm * seconds / 60.0;
+        if (turns > MAX_TURNS_PER_MOVE) {
+            throw MachineError(format("%.0f turns is more than one move may turn (%.0f).", turns, MAX_TURNS_PER_MOVE));
+        }
+        if (m.status().alarmed()) {
+            m.recover();
+            ui.say("X test: controller unlocked (Y and Z still need calibrating).");
+        }
+        Status before = m.status();
+        if (before.state != "Idle") {
+            throw MachineError("X is still moving (" + before.state + "). Press Stop first.");
+        }
+        const double x0 = before.has_mpos && !before.mpos.empty() ? before.mpos[0] : 0;
+        ui.say(format("X test: %s at %.0f rev/min for %.0f s (%.2f turns).", direction < 0 ? "backward" : "forward", rpm, seconds, turns));
+        m.jog('X', (direction < 0 ? -1 : 1) * turns, rpm);
+        Status       after = m.status();
+        const double x1    = after.has_mpos && !after.mpos.empty() ? after.mpos[0] : x0;
+        ui.say(format("X test: the controller counted %+.2f turns.", x1 - x0));
+        return std::fabs(x1 - x0);
     }
 
     std::string switch_note(const Status& s) {
