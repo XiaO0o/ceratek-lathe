@@ -97,6 +97,30 @@ the 480 x 320 screen; the details from the group's discussion):
   replaces `depth_step_mm`; `switch_c_on_right` replaces the two map settings (switch C is at the
   right end of the tube as the operator sees it, as on the machine).
 
+**2026-12-01 (the group's review of the screen):**
+- Calibration shows its three switches as Y, Z1 and Z2 (switches B, C and A, in the order they
+  are found), then "Back to the origin…" until the blade is there. X has nothing to calibrate.
+- Manual Control: `Back to zero` takes the blade to the origin of the last calibration, Y out
+  from the tube first, then Z along it, fast. Its button turns into `Stop` while the blade goes
+  back. The machine keeps that zero until a stop loses the position; then it calibrates first.
+- X-motor test, rebuilt from Kou's sketch: `Test Duration` (5-60 s) and `Spindle Speed`
+  (1-240 rev/min) typed on the keypad, then `Counter-clockwise` or `Clockwise`. That is one jog
+  of speed x time / 60 turns (at most 240), with `Stop` while it turns, and `Back`.
+  `x_forward_clockwise` in the config says which way is clockwise (now: forward, +X). The old
+  speed choices, +1 turn and Run (`Machine::spin`, 1000 turns) are gone.
+- The warning sign on the menu can be tapped. It opens a page that says why the machine is not
+  calibrated: the stop that lost the position, the stop switch, `allow_motion`, or no
+  calibration since power-on.
+- Step 3 is typed in µm, with its range under the box (10 µm to `max_pass_mm`, now
+  1000 µm); a refused value shows its reason there instead, in red. The job still works in mm.
+  The fonts now have µ.
+- X's `max_rate` is 240 rev/min, the spindle's upper limit. On the Preference page and the X test,
+  a speed over it turns its box amber at once, with a warning above the keypad, and it is
+  neither saved nor used. Both pages show each box's range. Note: on 2026-11-27, 240 shook on the
+  desk (stand-in motor, no load).
+- PC tests: 65 (the Y / Z1 / Z2 steps, Back to zero and its Stop, the X test's jog, its range and
+  the start-up alarm).
+
 FluidNC v4.1.1 plus one added module, `lathe_screen`, that drives the MKS TS35-R on the MKS
 DLC32 and runs the operator's guided sequence on the controller, so the lathe can be used
 without a computer. FluidNC's motion, homing, limit and stop code is unchanged except for the two
@@ -144,7 +168,7 @@ FluidNC's polling task; core 1 (FluidNC's motion loop, priority 2) is left alone
 
 ## Status
 
-- Core logic: 55 PC tests pass (2026-11-27, clang++ on macOS, no warnings).
+- Core logic: 65 PC tests pass (2026-12-01, clang++ on macOS, no warnings).
 - 2026-11-21: built for the ESP32 (PlatformIO espressif32 6.10.0, Arduino core 2.0.17) and run on
   the bench board: screen, touch, inputs, homing (success, alarm 8, alarm 9), the guided job and the
   stop switch (T8) all worked. Fixes made after that run: limit pins rearmed at the start and end of

@@ -150,6 +150,7 @@ namespace lathe {
         float   _jog_feed_mm_per_min = 120.0f;
         float   _switch_a_margin_mm  = 1.0f;
         bool    _switch_c_on_right   = true;  // as the operator sees it: switch C (the origin) at the tube's right end
+        bool    _x_forward_clockwise = true;  // the X-motor test: a forward (+X) turn is clockwise as the operator sees it
 
     private:
         ByteQueue _inbox { 4096 };

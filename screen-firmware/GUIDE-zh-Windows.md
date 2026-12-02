@@ -199,11 +199,11 @@ lathe monitor
 
 | 页面 | 能做什么 |
 |---|---|
-| 开机 | Logo 小动画（`Powering on…`、`Starting system…`），然后**自动校准**：屏幕显示 `Calibrating…`，X ✓、Y ✓、Z ✓ 一个一个打勾。顺序是：Y 退到开关 B，Z 退到开关 C，再沿管子走到开关 A（量出 C 到 A 有多远），最后回到原点。完成后自动进主菜单。右上角 `Stop` 可以中途停下 |
-| 主菜单 | `Recalibration`：重新校准；`New Job`：车一根管；`Manual Control`：手动移刀；`Preference`：设置。左上角的黄色警告标志只在没校准或出过问题时亮，点它看出了什么事 |
+| 开机 | Logo 小动画（`Powering on…`、`Starting system…`），然后**自动校准**：屏幕显示 `Calibrating…`，`Y-axis` ✓、`Z1-axis` ✓、`Z2-axis` ✓ 一个一个打勾（2026-12-01 起；X 不用校准）。Y 退到开关 B 打第一个勾，Z 退到开关 C 打第二个，再沿管子走到开关 A（量出 C 到 A 有多远）打第三个，最后回到原点（下面写 `Back to the origin…`）。完成后自动进主菜单。右上角 `Stop` 可以中途停下 |
+| 主菜单 | `Recalibration`：重新校准；`New Job`：车一根管；`Manual Control`：手动移刀；`Preference`：设置。没校准时左上角亮黄色警告标志，**点它**会显示为什么没校准：上次停机的原因、急停按着、`allow_motion` 关着，或者开机以来还没校准完 |
 | New Job | 右上角一直有 `Abort`；左上角写着 `Step 几 / 6` |
-| Manual Control | 上下左右四个键移刀；`X motor test`：单独试 X 电机；`Touch calibration`：重新校准触摸；`Main Menu` 回主菜单 |
-| Preference | `Spindle Speed`（管子转速，rev/min）、`Gantry Speed`（车削时沿管子走刀的速度，mm/min）、`Language`（English / Français）、`BEEP`（按按钮时嘀一声，开 / 关）。按 `Main Menu` 时检查数值并存进板子，断电不丢 |
+| Manual Control | 上下左右四个键移刀；`Back to zero`：点一下回到上次校准的原点（先 Y 退离管子，再 Z 沿管子回去），回的途中按钮变成 `Stop`，再按就停在当时的位置；`X-motor test`：单独试 X 电机；`Touch calibration`：重新校准触摸；`Main Menu` 回主菜单 |
+| Preference | `Spindle Speed`（管子转速，rev/min，范围 1–240）、`Gantry Speed`（车削时沿管子走刀的速度，mm/min）、`Language`（English / Français）、`BEEP`（按按钮时嘀一声，开 / 关）。框上方右边写着范围。转速超过上限时框马上变黄、键盘上方出警告，按 `Main Menu` 也不会存。按 `Main Menu` 时检查数值并存进板子，断电不丢 |
 | 任何时候 | 红色急停开关随时有效；按下时屏幕顶上出现红条 `STOP SWITCH PRESSED` |
 
 **箭头键怎么用：** 点一下走一小步（上下 0.1 mm，左右 1 mm）；按住不放就一直走，松手就停。按住 1.5 秒以后会加速，但往管子方向（上）永远不加速。
@@ -223,18 +223,19 @@ lathe monitor
 
 **注意：开机就会自动校准，机器会自己动。** 上电前确认刀附近没有手和东西。在桌上测的时候，开机后用手依次按开关 B（Y 在找它）、开关 C（Z 在找它）、开关 A（Z 往另一头走时）。没按的话，找不到开关就会停下，屏幕显示出了什么事，按 `Recalibration` 再来。校准量出 A 的位置以后，箭头键和车削都会停在 A 前面 1 mm，不会再撞上 A。
 
-**管子旋转（X）：只在车削时转，车完自动停。** 转速用 Preference 里的 `Spindle Speed`。想单独试 X 电机，用 Manual Control 里的 `X motor test`。
+**管子旋转（X）：只在车削时转，车完自动停。** 转速用 Preference 里的 `Spindle Speed`（上限 240 rev/min）。想单独试 X 电机，用 Manual Control 里的 `X-motor test`。
 
-**`X motor test`（Manual Control 里）：** 单独测试 X 电机。开机报警状态下也能用（会先解除控制器的锁定；Y、Z 仍然要校准才能车管子）。
-- 先选速度 2 / 10 / 30 / 60 rev/min。
-- `+1 turn` / `-1 turn`：转一圈，看轴是不是正好转了一圈；左边会写出控制器数到了多少圈。
-- `Run +` / `Run -`：一直转（最多 1000 圈，转完自己停），`Stop` 停。按 `Back` 离开这一页也会停。
-- 判断：连 2 rev/min 都只抖不转 → 电机两组线圈接错（调换插头中间两根线）；慢的能转、快了抖 → 速度太高或驱动电流太小；完全没反应 → 查 `X-Motor` 插头和驱动模块。
+**`X-motor test`（Manual Control 里，2026-12-01 照 Kou 的草图重做）：** 单独测试 X 电机。开机报警状态下也能用（会先解除控制器的锁定；Y、Z 仍然要校准才能车管子）。
+- 左边两个框：`Test Duration`（5–60 s）和 `Spindle Speed`（1–240 rev/min）。点一个框，再用右边的键盘输入。超过上限时框变黄，键盘上方出警告。
+- `Counter-clockwise` / `Clockwise`：按输入的时间和转速转，转完自己停（圈数 = 转速 × 时间 ÷ 60，最多 240 圈）。转的时候这两个按钮变成一个大的 `Stop`。按 `Back` 离开这一页也会停。
+- 键盘上方写着正在怎么转，转完写控制器数到了多少圈。
+- 方向：`Clockwise` = X 正转（车削时管子转的方向）。如果看到的方向反了，把 config 里的 `x_forward_clockwise` 改成 `false`。
+- 判断：低速（比如 10 rev/min）都只抖不转 → 电机两组线圈接错（调换插头中间两根线）；慢的能转、快了抖 → 速度太高或驱动电流太小；完全没反应 → 查 `X-Motor` 插头和驱动模块。
 
 **完整走一遍（New Job）：**
 1. **Step 1**：用上下键把刀移到管子右端，靠近管子（可以点一下一点点挪），按 `Next`。
 2. **Step 2**：用左右键把刀沿管子移到最左边（管子的另一头），按 `Next`。机器记下两头，就知道管子多长。最远只能走到 A 前面 1 mm（`switch_a_margin_mm`）；万一还是碰到了 A（比如丢步），长度就算到 A 前面 1 mm，机器重新校准一次，再把刀送回刚才的位置。
-3. **Step 3**：输入这一刀比上一刀再往管子里进多少 mm（第一刀从 Step 1 的位置算），按 `Confirm`。一刀最多进 `max_pass_mm`（现在是 1 mm）。
+3. **Step 3**：输入这一刀比上一刀再往管子里进多少 **µm**（微米，1 mm = 1000 µm；2026-12-01 起），第一刀从 Step 1 的位置算，按 `Confirm`。输入框下面写着范围：最少 10 µm，一刀最多 `max_pass_mm`（现在是 1 mm = 1000 µm）；输入的数不行时，这一行换成红色的原因，再按数字键范围就回来。
 4. **车削**：刀进到深度，管子转起来，刀从右往左车完整个长度，再退出来回到右端。屏幕上管子的条纹在转，刀在走，下面有进度条和"已走 / 总长 mm"。
 5. **Step 4**：`Please make sure the blade is touching the tube`。没碰到按 `NO, go back`，回到 Step 3 再输一个数；碰到了按 `YES`。
 6. **Step 5**：用卡尺量外径，输入现在的外径（Current）和想要的外径（Target），按 `Confirm`。机器自己算还要进多少（(现在 − 目标) ÷ 2）；超过 `max_pass_mm` 就自动分几刀车。目标比现在大时框会变黄，写着 `Target exceeds current.`。
@@ -255,6 +256,8 @@ lathe monitor
 - `switch_a_margin_mm`：Step 2 碰到 A 时，长度停在 A 前面多少 mm（现在是 1.0）。
 - `jog_feed_mm_per_min`：箭头键和不车削时移动的速度（现在是 120）。
 - `switch_c_on_right`：原点（开关 C）在管子右端（现在是 `true`，和实际机器一致）。
+- `x_forward_clockwise`：X 测试的 `Clockwise` 是不是 X 正转（现在是 `true`）。看到的方向反了就改成 `false`。
+- `x:` 下面的 `max_rate_mm_per_min`：管子转速上限（现在是 240 rev/min）。Preference 和 X 测试都不让超过它。
 - `y:` 和 `z:` 下面的 `steps_per_mm`（丝杆导程）和 `max_travel_mm`（能走多远）。
 
 ---

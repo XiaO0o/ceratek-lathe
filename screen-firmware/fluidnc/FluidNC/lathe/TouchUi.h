@@ -3,7 +3,8 @@
 //
 // Pages: the boot screen, the calibration (by itself at power-on), the main menu (Recalibration,
 // New Job, Manual Control, Preference), the six steps of a job with Abort, the manual page with
-// its arrows (and the X motor test), the preferences (spindle and gantry speed, language, beep),
+// its arrows and Back to zero (and the X-motor test), the preferences (spindle and gantry speed,
+// language, beep),
 // and a page for a stop nobody planned. English or French; the fonts are made from Roboto
 // (Fonts.h).
 //
@@ -81,23 +82,21 @@ namespace lathe {
             B_BEEP,
             B_XTEST,  // manual page
             B_TOUCH,
+            B_ZERO,   // manual page: Back to zero (Stop while the blade goes back)
             B_STOP,  // the calibration's own stop
-            B_XT_RPM_0,  // X motor test: four speeds, consecutive
-            B_XT_RPM_3 = B_XT_RPM_0 + 3,
-            B_XT_PLUS1,
-            B_XT_MINUS1,
-            B_XT_RUN_PLUS,
-            B_XT_RUN_MINUS,
-            B_XT_STOP,
-            B_XT_BACK,
+            B_XT_CCW,   // the X-motor test: turn counter-clockwise,
+            B_XT_CW,    //   clockwise,
+            B_XT_STOP,  //   stop,
+            B_XT_BACK,  //   back to the main menu
         };
 
         // What the job task is asked to do.
         enum class Do { Calibrate, Job, Manual, XTest };
         struct Command {
             Do     what;
-            double distance;  // X test
-            double feed;
+            double rpm;        // X test: the speed,
+            double seconds;    //   how long,
+            int    direction;  //   +1 forward (+X), -1 backward
         };
 
         struct Button {
@@ -131,7 +130,7 @@ namespace lathe {
         void        on_button(int id);
         void        on_touch(int32_t x, int32_t y, bool down);
         void        answer(const std::string& text, bool quit = false);
-        void        send_command(Do what, double distance = 0, double feed = 0);
+        void        send_command(Do what, double rpm = 0, double seconds = 0, int direction = 1);
         void        update_beeper();
         void        watch_idle_stops();
         void        update_estop_banner(bool force);
@@ -152,6 +151,8 @@ namespace lathe {
         void draw_keypad(int x, int y);
         void draw_entry();
         void draw_fields();
+        void field_label(int word, double lo, double hi, int y);  // a box's name and its range
+        bool field_limits(int i, double& lo, double& hi);         // the preferences and the X test
         void draw_footer(bool next_enabled);
 
         // pages
@@ -206,7 +207,9 @@ namespace lathe {
         bool                    _running     = false;  // a job is in progress
         bool                    _busy        = false;  // a calibration, the manual page's moves or an X test is in progress
         bool                    _manual      = false;  // the manual page is open
-        bool                    _xtest       = false;  // the X motor test page is open
+        bool                    _xtest       = false;  // the X-motor test page is open
+        bool                    _xt_turning  = false;  // an X test runs
+        std::string             _xt_note;              // the X test's latest news, above the keypad
         bool                    _pref        = false;  // the preference page is open
         bool                    _calibrated  = false;  // calibrated since power-on, and no stop since
         bool                    _abort       = false;  // Abort was confirmed
@@ -214,6 +217,7 @@ namespace lathe {
         bool                    _operator_stop = false;  // Stop (calibration) or an X test reset: no warning
         bool                    _stop_handled  = false;  // the alarm now showing has been dealt with
         bool                    _alert       = false;    // the stop page shows once nothing runs
+        bool                    _sign_open   = false;    // the menu's warning sign was tapped: why the machine is not calibrated
         bool                    _alert_beeped = false;   // a warning (three beeps) rather than a problem
         std::string             _alert_text;
         int                     _beep_request = 0;
@@ -234,11 +238,11 @@ namespace lathe {
         bool                _estop_shown = false;
         std::string         _entry;               // the keypad's value (Step 3)
         uint32_t            _entry_question = 0;
-        std::string         _field[2];            // Step 5 / preferences: the two boxes
+        std::string         _field[2];            // Step 5, the preferences and the X test: the two boxes
         int                 _field_sel = 0;
         uint32_t            _field_question = 0;
-        std::string         _pref_error;
-        int                 _xt_rpm_index = 1;
+        std::string         _field_error;         // the preferences and the X test: why a value cannot be used
+        std::string         _xt_value[2];         // the X test's time and speed, kept for its next visit
         TickType_t          _xt_stop_check = 0;
         bool                _want_touch_calibration = false;
         // the cut's picture

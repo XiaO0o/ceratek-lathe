@@ -139,9 +139,8 @@ namespace lathe {
         constexpr int    BOOT_MS       = 2600;
         constexpr int    CAL_DONE_MS   = 1200;  // "Calibration complete" stays up this long
 
-        const double      XTEST_RPM[4]       = { 2, 10, 30, 60 };
-        const char* const XTEST_RPM_NAMES[4] = { "2", "10", "30", "60" };
-        const char* const WARNING_PREFIX     = "WARNING: ";
+        const char* const WARNING_PREFIX = "WARNING: ";
+        const char* const XTEST_SECONDS  = "10";  // the X test's time when the page first opens
 
         // Words on the screen, English then French (Kou's translations where the mock-up has them).
         enum Tx : int {
@@ -152,9 +151,9 @@ namespace lathe {
             T_CALIBRATING,
             T_PLEASE_WAIT,
             T_PROGRESS,
-            T_X_AXIS,
             T_Y_AXIS,
-            T_Z_AXIS,
+            T_Z1_AXIS,
+            T_Z2_AXIS,
             T_ALL_CALIBRATED,
             T_CALIBRATION,
             T_COMPLETE,
@@ -190,6 +189,7 @@ namespace lathe {
             T_YES_ABORT,
             T_CONTINUE,
             T_MANUAL_TITLE,
+            T_BACK_TO_ZERO,
             T_MAIN_MENU,
             T_XTEST,
             T_TOUCH,
@@ -215,13 +215,25 @@ namespace lathe {
             T_REF_MISSING,
             T_REF_TARGET,
             T_REF_LENGTH,
-            T_XT_SPEED,
-            T_XT_PLUS,
-            T_XT_MINUS,
-            T_XT_RUN_PLUS,
-            T_XT_RUN_MINUS,
             T_BACK,
-            T_XT_HELP,
+            T_XT_DURATION,
+            T_XT_CCW,
+            T_XT_CW,
+            T_XT_TURNING_CCW,
+            T_XT_TURNING_CW,
+            T_XT_DONE,
+            T_XT_STOPPED,
+            T_XT_RANGE_S,
+            T_XT_MOVING,
+            T_SPINDLE_OVER,
+            T_GANTRY_OVER,
+            T_XT_OVER_S,
+            T_NOT_CALIBRATED,
+            T_NOT_CALIBRATED_WHY,
+            T_SIGN_ESTOP,
+            T_UNIT_UM,
+            T_DEPTH_RANGE,
+            T_REF_NO_ROOM_UM,
             T_COUNT
         };
         struct Words {
@@ -236,9 +248,9 @@ namespace lathe {
             { "Calibrating…", "Calibrage…" },
             { "Please wait…", "Veuillez patienter…" },
             { "Progress:", "Avancée :" },
-            { "X-axis", "Axe X" },
             { "Y-axis", "Axe Y" },
-            { "Z-axis", "Axe Z" },
+            { "Z1-axis", "Axe Z1" },
+            { "Z2-axis", "Axe Z2" },
             { "All axes calibrated", "Axes calibrés" },
             { "Calibration", "Calibrage" },
             { "complete", "terminé" },
@@ -274,8 +286,9 @@ namespace lathe {
             { "Yes, abort", "Oui, annuler" },
             { "Continue job", "Continuer" },
             { "Click the buttons to move the blade", "Déplacez la lame avec les touches" },
+            { "Back to zero", "Retour au zéro" },
             { "Main Menu", "Menu principal" },
-            { "X motor test", "Test moteur X" },
+            { "X-motor test", "Test moteur X" },
             { "Touch calibration", "Calibrer l'écran" },
             { "Spindle Speed", "Vitesse broche" },
             { "Gantry Speed", "Vitesse portique" },
@@ -293,24 +306,37 @@ namespace lathe {
             { "Cannot go on", "Impossible de continuer" },
             { "STOP SWITCH PRESSED", "ARRÊT D'URGENCE ENFONCÉ" },
             { "Motion is off: allow_motion is false.", "Mouvement désactivé : allow_motion est false." },
-            { "Enter at least 0.01 mm.", "Au moins 0,01 mm." },
-            { "At most %.2f mm in one cut.", "Au plus %.2f mm par passe." },
+            { "Enter at least %.0f µm.", "Au moins %.0f µm." },
+            { "At most %.0f µm in one cut.", "Au plus %.0f µm par passe." },
             { "Too deep: %.2f mm left.", "Trop profond : %.2f mm max." },
             { "Enter a diameter > 0.", "Diamètre requis > 0." },
             { "Target exceeds current.", "Cible > diamètre actuel." },
             { "Move along the tube first.", "Déplacez d'abord la lame." },
-            { "Speed, rev/min:", "Vitesse, tr/min :" },
-            { "+1 turn", "+1 tour" },
-            { "-1 turn", "-1 tour" },
-            { "Run +", "Marche +" },
-            { "Run -", "Marche -" },
             { "Back", "Retour" },
-            { "Pick a speed, then +1 turn (watch the shaft) or Run. Stop ends a run.",
-              "Choisissez une vitesse, puis +1 tour (regardez l'arbre) ou Marche. Arrêt l'arrête." },
+            { "Test Duration", "Durée du test" },
+            { "Counter-clockwise", "Sens antihoraire" },
+            { "Clockwise", "Sens horaire" },
+            { "Turning counter-clockwise: %.0f rev/min for %.0f s…", "Rotation antihoraire : %.0f tr/min pendant %.0f s…" },
+            { "Turning clockwise: %.0f rev/min for %.0f s…", "Rotation horaire : %.0f tr/min pendant %.0f s…" },
+            { "Done: the controller counted %.2f turns.", "Terminé : %.2f tours comptés." },
+            { "Stopped after %.2f turns.", "Arrêté après %.2f tours." },
+            { "Test duration: %.0f to %.0f s.", "Durée du test : %.0f à %.0f s." },
+            { "X is still turning. Press Stop first.", "X tourne encore. Appuyez d'abord sur Arrêt." },
+            { "Spindle speed: at most %.0f rev/min.", "Vitesse broche : au plus %.0f tr/min." },
+            { "Gantry speed: at most %.0f mm/min.", "Vitesse portique : au plus %.0f mm/min." },
+            { "Test duration: at most %.0f s.", "Durée du test : au plus %.0f s." },
+            { "Not calibrated", "Non calibré" },
+            { "The blade's position is not known: no calibration has finished since power-on, or the last one was stopped. Press Recalibration before a job.",
+              "La position de la lame est inconnue : aucun calibrage terminé depuis la mise sous tension, ou le dernier a été arrêté. Appuyez sur Recalibrage avant un travail." },
+            { "The stop switch is pressed. Release it, then press Recalibration.",
+              "L'arrêt d'urgence est enfoncé. Relâchez-le, puis appuyez sur Recalibrage." },
+            { "Unit: µm", "Unité : µm" },
+            { "Range: %.0f–%.0f µm", "Plage : %.0f–%.0f µm" },
+            { "Too deep: %.0f µm left.", "Trop profond : %.0f µm max." },
         };
 
         // The pictures on the buttons
-        enum Icon { I_LOGO, I_RECALIBRATE, I_NEW_JOB, I_MANUAL, I_PREFERENCE, I_UP, I_DOWN, I_LEFT, I_RIGHT, I_CHECK };
+        enum Icon { I_LOGO, I_RECALIBRATE, I_NEW_JOB, I_MANUAL, I_PREFERENCE, I_UP, I_DOWN, I_LEFT, I_RIGHT, I_CHECK, I_CCW, I_CW };
 
         class Lock {
         public:
@@ -393,17 +419,27 @@ namespace lathe {
         _version++;
     }
 
+    // `value` is in mm; Step 3 shows it in µm (2026-12-01).
     void TouchUi::refuse(Refusal why, double value) {
+        bool step3;
+        {
+            Lock l(_mutex);
+            step3 = _view.step == JobView::Step::Depth;
+        }
         char t[96];
         switch (why) {
             case Refusal::TooSmall:
-                std::snprintf(t, sizeof(t), "%s", tx(T_REF_TOO_SMALL));
+                std::snprintf(t, sizeof(t), tx(T_REF_TOO_SMALL), value * 1000);
                 break;
             case Refusal::MoreThanOneCut:
-                std::snprintf(t, sizeof(t), tx(T_REF_ONE_CUT), value);
+                std::snprintf(t, sizeof(t), tx(T_REF_ONE_CUT), value * 1000);
                 break;
             case Refusal::NoRoom:
-                std::snprintf(t, sizeof(t), tx(T_REF_NO_ROOM), value);
+                if (step3) {
+                    std::snprintf(t, sizeof(t), tx(T_REF_NO_ROOM_UM), value * 1000);
+                } else {
+                    std::snprintf(t, sizeof(t), tx(T_REF_NO_ROOM), value);
+                }
                 break;
             case Refusal::Missing:
                 std::snprintf(t, sizeof(t), "%s", tx(T_REF_MISSING));
@@ -453,11 +489,12 @@ namespace lathe {
         return a;
     }
 
+    // Step 3, typed in µm (2026-12-01); the job works in mm.
     double TouchUi::ask_number(const std::string& prompt) {
         std::string a   = wait_answer(Ask::Number, prompt);
         char*       end = nullptr;
         double      v   = std::strtod(a.c_str(), &end);
-        return (!a.empty() && end == a.c_str() + a.size()) ? v : NAN;  // NaN: refused by the job as too small
+        return (!a.empty() && end == a.c_str() + a.size()) ? v / 1000.0 : NAN;  // NaN: refused by the job as too small
     }
 
     bool TouchUi::confirm(const std::string& prompt) { return wait_answer(Ask::Confirm, prompt) == "y"; }
@@ -516,7 +553,7 @@ namespace lathe {
     void TouchUi::view(const JobView& v) {
         Lock l(_mutex);
         _view = v;
-        if (v.step == JobView::Step::Calibrating && v.axes_done >= 3) {
+        if (v.step == JobView::Step::Calibrating && v.at_origin) {
             _cal_done_until = xTaskGetTickCount() + pdMS_TO_TICKS(CAL_DONE_MS);  // "Calibration complete" a moment
             if (v.length_mm > 0) {
                 _a_mm = v.length_mm;  // switch C to switch A: later moves stop short of A
@@ -656,6 +693,7 @@ namespace lathe {
             }
             _running    = false;
             _busy       = false;
+            _xt_turning = false;
             _ask        = Ask::None;
             _view       = JobView {};
             _jogs.clear();
@@ -729,43 +767,38 @@ namespace lathe {
                         problem(e.what());
                     }
                     break;
-                case Do::XTest:
-                    // The X motor alone: one turn either way, or turning until Stop. In the
-                    // start-up alarm the controller is unlocked first (Y and Z still need
-                    // calibrating before a job).
+                case Do::XTest: {
+                    // The X-motor test (core/Session.h, x_test); its news above the keypad.
+                    auto note = [&](const std::string& t) {
+                        Lock l(_mutex);
+                        _xt_note = t;
+                        _version++;
+                    };
+                    const bool cw = (c.direction > 0) == _owner._x_forward_clockwise;
+                    char       t[128];
+                    std::snprintf(t, sizeof(t), tx(cw ? T_XT_TURNING_CW : T_XT_TURNING_CCW), c.rpm, c.seconds);
+                    note(t);
                     try {
-                        if (machine.status().alarmed()) {
-                            machine.recover();
-                            say("X test: controller unlocked (Y and Z still need calibrating).");
-                        }
-                        Status before = machine.status();
-                        if (before.state != "Idle") {
-                            throw MachineError("X is still moving (" + before.state + "). Press Stop first.");
-                        }
-                        double x0 = before.has_mpos && !before.mpos.empty() ? before.mpos[0] : 0;
-                        if (std::fabs(c.distance) <= 1.0) {
-                            say(format("X test: %+.0f turn at %.0f rev/min...", c.distance, c.feed));
-                            machine.jog('X', c.distance, c.feed);
-                            Status after = machine.status();
-                            double x1    = after.has_mpos && !after.mpos.empty() ? after.mpos[0] : x0;
-                            say(format("Done: the controller counted %+.2f turn. Did the shaft make one full turn?", x1 - x0));
-                        } else {
-                            machine.spin(c.feed, c.distance < 0 ? -1 : 1);
-                            say(format("X test: turning %s at %.0f rev/min. Stop ends it.", c.distance < 0 ? "backward" : "forward", c.feed));
-                        }
+                        const double turned  = x_test(machine, c.rpm, c.seconds, c.direction, *this);
+                        const double planned = c.rpm * c.seconds / 60.0;
+                        std::snprintf(t, sizeof(t), tx(turned < planned - 0.01 ? T_XT_STOPPED : T_XT_DONE), turned);
+                        note(t);
                     } catch (const Stopped& e) {
+                        note(e.what());
                         tell_stop(std::string("X test: ") + e.what());
                     } catch (const std::exception& e) {
+                        note(e.what());
                         say(std::string("X test: ") + e.what());
                     }
                     break;
+                }
             }
             finish();
         }
     }
 
     // From either task: hand one operation to the job task.
-    void TouchUi::send_command(Do what, double distance, double feed) {
+    void TouchUi::send_command(Do what, double rpm, double seconds, int direction) {
         {
             Lock l(_mutex);
             if (_running || _busy) {
@@ -774,16 +807,19 @@ namespace lathe {
             _abort       = false;
             _abort_asked = false;
             _alert       = false;
+            _sign_open   = false;
             _busy        = what != Do::Job;
             _running     = what == Do::Job;  // the job's first page at once, before the job task picks it up
+            _xt_turning  = what == Do::XTest;
             _jogs.clear();
             _version++;
         }
-        Command c { what, distance, feed };
+        Command c { what, rpm, seconds, direction };
         if (xQueueSend(_commands, &c, 0) != pdTRUE) {
             Lock l(_mutex);
-            _busy    = false;
-            _running = false;
+            _busy       = false;
+            _running    = false;
+            _xt_turning = false;
             _version++;
         }
     }
@@ -871,7 +907,7 @@ namespace lathe {
         if (_running && _abort_asked) {
             return Page::Abort;
         }
-        if (_alert && !_running && !_busy) {
+        if ((_alert || _sign_open) && !_running && !_busy) {
             return Page::Warning;
         }
         if (_view.step == JobView::Step::Calibrating || int32_t(now - _cal_done_until) < 0) {
@@ -1292,6 +1328,23 @@ namespace lathe {
             text(b.label, x + 52, y + h / 2, f, ink, bg, lgfx::middle_left);
             return;
         }
+        if (b.icon >= 0 && !b.label.empty()) {
+            // the picture, then the words, together in the middle (the X test's ways round)
+            const int s     = h * 55 / 100;
+            const int room  = w - s - 26;
+            int       width = text_width(b.label, f);
+            for (Font smaller : { Font::M18, Font::R16 }) {
+                if (width <= room) {
+                    break;
+                }
+                f     = smaller;
+                width = text_width(b.label, f);
+            }
+            const int x0 = x + (w - (s + 8 + width)) / 2;
+            draw_icon(b.icon, x0, y + (h - s) / 2, s, ink, bg);
+            text(b.label, x0 + s + 8, y + h / 2, f, ink, bg, lgfx::middle_left);
+            return;
+        }
         if (b.icon >= 0) {
             int s = std::min(w, h) * 5 / 10;
             draw_icon(b.icon, x + (w - s) / 2, y + (h - s) / 2, s, ink, bg);
@@ -1387,6 +1440,27 @@ namespace lathe {
             case I_CHECK:
                 poly({ 5, 12.5, 10, 17.5, 19.5, 7 }, 2.6, false);
                 break;
+            case I_CW:
+            case I_CCW: {
+                // Clockwise: from the top right round by the right, the bottom and the left to the
+                // top, the head pointing right. Counter-clockwise: the same, mirrored.
+                const double cx = 12, cy = 12.5, r = 7.5;
+                const double a0 = -45 * M_PI / 180, a1 = 255 * M_PI / 180;  // y down: the angle grows clockwise
+                auto X = [&](double v) { return icon == I_CW ? v : 24 - v; };
+                for (int i = 0; i < 30; i++) {
+                    double t0 = a0 + (a1 - a0) * i / 30, t1 = a0 + (a1 - a0) * (i + 1) / 30;
+                    seg(X(cx + r * std::cos(t0)), cy + r * std::sin(t0), X(cx + r * std::cos(t1)), cy + r * std::sin(t1), 2.0);
+                }
+                // the head at the end, along the way round
+                const double ex = cx + r * std::cos(a1), ey = cy + r * std::sin(a1);
+                const double dx = -std::sin(a1), dy = std::cos(a1);  // the way round there
+                for (double side : { -1.0, 1.0 }) {
+                    const double c = std::cos(0.6), sn = std::sin(0.6) * side;
+                    const double hx = -(dx * c - dy * sn), hy = -(dx * sn + dy * c);  // back from the tip, 34 degrees off
+                    seg(X(ex), ey, X(ex + 4.5 * hx), ey + 4.5 * hy, 2.0);
+                }
+                break;
+            }
         }
         sp.pushSprite(x, y);
         sp.deleteSprite();
@@ -1474,19 +1548,63 @@ namespace lathe {
             Lock l(_mutex);
             why = _refusal;
         }
+        // Under the box: the range, from the least a cut may go deeper to max_pass_mm (2026-12-01;
+        // at the top right it covered Abort). A refused value puts the reason there instead, in
+        // red; it names the limit, and typing again brings the range back.
         _lcd.fillRect(18, 206, 219, 38, PANEL);
-        lines(why, 18, 208, 18, Font::R16, ERROR_RED, PANEL, 214, 2);
+        if (why.empty()) {
+            char range[48];
+            std::snprintf(range, sizeof(range), tx(T_DEPTH_RANGE), CutSettings::MIN_PASS_MM * 1000, _owner.cut_settings().max_pass_mm * 1000);
+            text(range, 18, 208, Font::R16, MUTED, PANEL);
+        } else {
+            lines(why, 18, 208, 18, Font::R16, ERROR_RED, PANEL, 214, 2);
+        }
     }
 
-    // Step 5 and the preferences: the two boxes, the chosen one with a blue edge.
+    // The preferences and the X test: the range of box i (0 or 1). False on other pages.
+    bool TouchUi::field_limits(int i, double& lo, double& hi) {
+        const double x_max = _owner.max_rate(X_AXIS);
+        if (_page == Page::Preference) {
+            lo = 1;
+            hi = i == 0 ? x_max : std::min(_owner.max_rate(Y_AXIS), _owner.max_rate(Z_AXIS));
+            return true;
+        }
+        if (_page == Page::XTest) {
+            lo = i == 0 ? XTEST_MIN_S : XTEST_MIN_RPM;
+            hi = i == 0 ? XTEST_MAX_S : x_max;
+            return true;
+        }
+        return false;
+    }
+
+    // A box's name, and on its right the range it takes (the unit is in the box).
+    void TouchUi::field_label(int word, double lo, double hi, int y) {
+        text(tx(word), 18, y, Font::R18, PREF_LABEL, PANEL);
+        char r[32];
+        std::snprintf(r, sizeof(r), "%.0f–%.0f", lo, hi);
+        text(r, 228, y + 10, Font::R16, MUTED, PANEL, lgfx::middle_right);
+    }
+
+    // Step 5, the preferences and the X test: the two boxes, the chosen one with a blue edge.
+    // On the preferences and the X test a value above its limit turns its box amber at once, with
+    // a warning above the keypad (2026-12-01); one below its limit is refused when it is used.
     void TouchUi::draw_fields() {
-        const bool pref = _page == Page::Preference;
-        const int  y0   = pref ? 37 : 52;
-        const int  y1   = pref ? 108 : 134;
-        const int  h    = pref ? 42 : 50;
-        double     cur  = _field[0].empty() ? NAN : std::strtod(_field[0].c_str(), nullptr);
-        double     tgt  = _field[1].empty() ? NAN : std::strtod(_field[1].c_str(), nullptr);
-        const bool bad  = !pref && cur > 0 && tgt > 0 && cur < tgt;  // Kou: the target above the diameter now
+        const bool step5 = _page == Page::Diameters;
+        const bool xt    = _page == Page::XTest;
+        const int  y0    = step5 ? 52 : xt ? 66 : 37;
+        const int  y1    = step5 ? 134 : xt ? 134 : 108;
+        const int  h     = step5 ? 50 : xt ? 40 : 42;
+        double     v[2];
+        for (int i = 0; i < 2; i++) {
+            v[i] = _field[i].empty() ? NAN : std::strtod(_field[i].c_str(), nullptr);
+        }
+        const bool bad = step5 && v[0] > 0 && v[1] > 0 && v[0] < v[1];  // Kou: the target above the diameter now
+        bool       over[2] = { false, false };
+        double     top[2]  = { 0, 0 };
+        for (int i = 0; i < 2 && !step5; i++) {
+            double lo;
+            over[i] = field_limits(i, lo, top[i]) && top[i] > 0 && v[i] > top[i] + 1e-9;
+        }
         for (int i = 0; i < 2; i++) {
             Button b;
             b.id       = B_FIELD_0 + i;
@@ -1496,7 +1614,7 @@ namespace lathe {
             b.h        = h;
             b.style    = Style::Field;
             b.selected = _field_sel == i;
-            b.invalid  = bad;
+            b.invalid  = bad || over[i];
             bool known = false;
             for (auto& o : _buttons) {
                 if (o.id == b.id) {
@@ -1508,18 +1626,39 @@ namespace lathe {
                 _buttons.push_back(b);
             }
             draw_button(b);
-            uint16_t bg = bad ? BAD_BG : WHITE;
-            if (pref) {
-                text(tx(i == 0 ? T_REV_MIN : T_MM_MIN), b.x + 10, b.y + h / 2, Font::R16, MUTED, bg, lgfx::middle_left);
+            uint16_t bg = b.invalid ? BAD_BG : WHITE;
+            if (!step5) {
+                const char* unit = xt ? (i == 0 ? "s" : tx(T_REV_MIN)) : tx(i == 0 ? T_REV_MIN : T_MM_MIN);
+                text(unit, b.x + 10, b.y + h / 2, Font::R16, MUTED, bg, lgfx::middle_left);
             }
             text(_field[i], b.x + b.w - 12, b.y + h / 2, Font::R30, FIELD_TEXT, bg, lgfx::middle_right);
         }
-        if (pref) {
-            _lcd.fillRect(237, 6, 243, 40, WHITE);
-            if (_pref_error.empty()) {
-                text(tx(T_KEYPAD), 348, 22, Font::R16, MUTED, WHITE, lgfx::middle_center);
+        if (!step5) {
+            // above the keypad: why a value cannot be used, else a value over its limit, else
+            // (X test) its news, else "Keypad"
+            std::string warning = _field_error;
+            for (int i = 0; i < 2 && warning.empty(); i++) {
+                if (over[i]) {
+                    char t[96];
+                    std::snprintf(t, sizeof(t), tx(xt ? (i == 0 ? T_XT_OVER_S : T_SPINDLE_OVER) : (i == 0 ? T_SPINDLE_OVER : T_GANTRY_OVER)), top[i]);
+                    warning = t;
+                }
+            }
+            std::string note;
+            if (xt) {
+                Lock l(_mutex);
+                note = _xt_note;
+            }
+            _lcd.fillRect(237, 0, W - 237, 54, WHITE);
+            if (!warning.empty()) {
+                _lcd.fillRoundRect(245, 6, 226, 46, 5, WARN_BG);
+                _lcd.drawRoundRect(245, 6, 226, 46, 5, WARN_EDGE);
+                draw_sign(251, 14, 32, WARN_BG);
+                lines(warning, 289, 10, 19, Font::R16, WARN_TEXT, WARN_BG, 178, 2);
+            } else if (!note.empty()) {
+                lines(note, 249, 8, 19, Font::R16, INK, WHITE, 222, 2);
             } else {
-                lines(_pref_error, 245, 6, 18, Font::R16, ERROR_RED, WHITE, 228, 2);
+                text(tx(T_KEYPAD), 348, 22, Font::R16, MUTED, WHITE, lgfx::middle_center);
             }
             return;
         }
@@ -1765,7 +1904,7 @@ namespace lathe {
             running = _running;
         }
         motion_off      = !_owner.motion_allowed();
-        const bool done = v.step != JobView::Step::Calibrating || v.axes_done >= 3;
+        const bool done = v.step != JobView::Step::Calibrating || v.at_origin;
         _cal_axes_drawn = -1;
         _lcd.fillScreen(PAPER);
         draw_sign(24, 21, 73, PAPER);
@@ -1778,7 +1917,8 @@ namespace lathe {
             text(tx(T_PLEASE_WAIT), 116, 66, Font::R18, PLEASE, PAPER);
         }
         text(tx(T_PROGRESS), 24, 128, Font::M18, INK, PAPER, lgfx::middle_left);
-        const char* names[3] = { tx(T_X_AXIS), tx(T_Y_AXIS), tx(T_Z_AXIS) };
+        // the three switches in the order they are found: B (Y), C (Z1), A (Z2) (2026-12-01)
+        const char* names[3] = { tx(T_Y_AXIS), tx(T_Z1_AXIS), tx(T_Z2_AXIS) };
         for (int i = 0; i < 3; i++) {
             int x = 24 + i * 147;
             _lcd.fillRoundRect(x, 160, 137, 71, 8, WHITE);
@@ -1819,12 +1959,12 @@ namespace lathe {
         if (!calibrated) {
             // Kou: the warning sign lights only when something needs looking at
             draw_sign(150, 26, 34, BRAND);
-            Button w;
+            Button w;  // a tap shows why (2026-12-01)
             w.id    = B_WARN;
-            w.x     = 140;
-            w.y     = 18;
-            w.w     = 52;
-            w.h     = 46;
+            w.x     = 134;
+            w.y     = 16;
+            w.w     = 58;
+            w.h     = 54;
             w.hidden = true;
             _buttons.push_back(w);  // touch area only: the sign is its picture
         }
@@ -1904,7 +2044,7 @@ namespace lathe {
         _lcd.fillRect(237, 0, W - 237, H, WHITE);
         draw_job_header(3);
         lines(tx(T_STEP3), 18, 30, 27, Font::M21, INK, PANEL);
-        text(tx(T_UNIT_MM), 249, 22, Font::R16, MUTED, WHITE, lgfx::middle_left);
+        text(tx(T_UNIT_UM), 249, 15, Font::R16, MUTED, WHITE, lgfx::middle_left);  // in µm since 2026-12-01; the range is under the box
         draw_keypad(249, 57);
         draw_entry();
         Button c;
@@ -2200,27 +2340,41 @@ namespace lathe {
     }
 
     void TouchUi::draw_manual() {
-        bool busy_now;
+        bool busy_now, going_back;
         {
             Lock l(_mutex);
-            busy_now = _busy;
+            busy_now   = _busy;
+            going_back = _view.step == JobView::Step::Back;  // Back to zero is under way
         }
         _lcd.fillScreen(PAPER);
-        text(tx(T_MANUAL_TITLE), 18, 16, Font::M21, INK, PAPER);
-        // Kou's 3 x 3 pad: up, left, right, down, a "+" in the middle
-        Button b;
+        text(tx(going_back ? T_BACK_TO_ORIGIN : T_MANUAL_TITLE), 18, 16, Font::M21, INK, PAPER);
+        // Kou's 3 x 3 pad: up, left, right, down, a "+" in the middle (left of centre since
+        // 2026-12-01, to make room for Back to zero). The arrows rest while the blade goes back.
+        const int cx = 190;
+        Button    b;
         b.style = Style::Jog;
         b.w     = 72;
         b.h     = 62;
-        b.id = B_JOG_UP, b.icon = I_UP, b.x = 204, b.y = 56, b.enabled = busy_now;
+        b.id = B_JOG_UP, b.icon = I_UP, b.x = cx - 36, b.y = 56, b.enabled = busy_now && !going_back;
         add_button(b);
-        b.id = B_JOG_LEFT, b.icon = I_LEFT, b.x = 129, b.y = 123;
+        b.id = B_JOG_LEFT, b.icon = I_LEFT, b.x = cx - 111, b.y = 123;
         add_button(b);
-        b.id = B_JOG_RIGHT, b.icon = I_RIGHT, b.x = 279, b.y = 123;
+        b.id = B_JOG_RIGHT, b.icon = I_RIGHT, b.x = cx + 39, b.y = 123;
         add_button(b);
-        b.id = B_JOG_DOWN, b.icon = I_DOWN, b.x = 204, b.y = 190;
+        b.id = B_JOG_DOWN, b.icon = I_DOWN, b.x = cx - 36, b.y = 190;
         add_button(b);
-        text("+", 240, 154, Font::M25, PLUS_MARK, PAPER, lgfx::middle_center);
+        text("+", cx, 154, Font::M25, PLUS_MARK, PAPER, lgfx::middle_center);
+        // Back to zero: the origin of the last calibration (Y out first, then Z); Stop meanwhile
+        Button z;
+        z.id      = B_ZERO;
+        z.x       = 326;
+        z.y       = 123;
+        z.w       = 136;
+        z.h       = 62;
+        z.label   = tx(going_back ? T_STOP : T_BACK_TO_ZERO);
+        z.style   = going_back ? Style::AbortYes : Style::Primary;
+        z.enabled = busy_now;
+        add_button(z);
         Button m;
         m.style = Style::Secondary;
         m.h     = 40;
@@ -2233,55 +2387,54 @@ namespace lathe {
         add_button(m);
     }
 
-    // The X motor alone, at a chosen speed (a service page, from Manual Control).
+    // The X-motor test (Kou's sketch, 2026-12-01; from Manual Control): how long and how fast,
+    // typed on the keypad, then counter-clockwise or clockwise. Stop while X turns; Back to the
+    // main menu.
     void TouchUi::draw_xtest() {
-        bool busy_now;
-        std::deque<std::string> log;
+        bool busy_now, turning;
         {
             Lock l(_mutex);
             busy_now = _busy;
-            log      = _log;
+            turning  = _xt_turning;
         }
-        const bool on = !busy_now && _owner.motion_allowed();
-        _lcd.fillScreen(PAPER);
-        text(tx(T_XTEST), 18, 12, Font::M21, INK, PAPER);
-        // the newest messages, newest at the bottom
-        std::string recent;
-        for (size_t i = log.size() > 4 ? log.size() - 4 : 0; i < log.size(); i++) {
-            recent += log[i] + "\n";
-        }
-        lines(recent.empty() ? std::string(tx(T_XT_HELP)) : recent, 18, 48, 19, Font::R16, INK, PAPER, 200, 13);
-        text(tx(T_XT_SPEED), 236, 52, Font::R16, MUTED, PAPER, lgfx::middle_left);
+        _lcd.fillRect(0, 0, 237, H, PANEL);
+        _lcd.fillRect(237, 0, W - 237, H, WHITE);
+        text(tx(T_XTEST), 18, 10, Font::M21, INK, PANEL);
+        double lo, hi;
+        field_limits(0, lo, hi);
+        field_label(T_XT_DURATION, lo, hi, 43);
+        field_limits(1, lo, hi);
+        field_label(T_SPINDLE, lo, hi, 111);
+        draw_fields();
         Button b;
-        for (int i = 0; i < 4; i++) {
-            b.id = B_XT_RPM_0 + i, b.x = 236 + i * 58, b.y = 66, b.w = 52, b.h = 42, b.label = XTEST_RPM_NAMES[i];
-            b.style = Style::Choice, b.selected = i == _xt_rpm_index, b.enabled = on;
+        b.x = 18;
+        b.w = 210;
+        if (turning) {
+            b.id = B_XT_STOP, b.y = 184, b.h = 86, b.label = tx(T_STOP), b.style = Style::AbortYes;
+            add_button(b);
+        } else {
+            b.style   = Style::Primary;
+            b.h       = 40;
+            b.enabled = !busy_now && _owner.motion_allowed();
+            b.id = B_XT_CCW, b.y = 184, b.label = tx(T_XT_CCW), b.icon = I_CCW;
+            add_button(b);
+            b.id = B_XT_CW, b.y = 230, b.label = tx(T_XT_CW), b.icon = I_CW;
             add_button(b);
         }
-        b.selected = false;
-        b.style = Style::Secondary, b.w = 110, b.h = 46;
-        b.id = B_XT_PLUS1, b.x = 236, b.y = 118, b.label = tx(T_XT_PLUS);
-        add_button(b);
-        b.id = B_XT_MINUS1, b.x = 352, b.label = tx(T_XT_MINUS);
-        add_button(b);
-        b.style = Style::Primary;
-        b.id = B_XT_RUN_PLUS, b.x = 236, b.y = 172, b.label = tx(T_XT_RUN_PLUS);
-        add_button(b);
-        b.id = B_XT_RUN_MINUS, b.x = 352, b.label = tx(T_XT_RUN_MINUS);
-        add_button(b);
-        b.style = Style::AbortYes, b.enabled = true;
-        b.id = B_XT_STOP, b.x = 236, b.y = 226, b.w = 226, b.label = tx(T_STOP);
-        add_button(b);
-        b.style = Style::Secondary;
-        b.id = B_XT_BACK, b.y = 278, b.h = 36, b.label = tx(T_BACK);
-        add_button(b);
+        Button back;
+        back.id = B_XT_BACK, back.x = 18, back.y = 278, back.w = 210, back.h = 34, back.label = tx(T_BACK), back.style = Style::Secondary;
+        add_button(back);
+        draw_keypad(249, 57);
     }
 
     void TouchUi::draw_preference() {
         _lcd.fillRect(0, 0, 237, H, PANEL);
         _lcd.fillRect(237, 0, W - 237, H, WHITE);
-        text(tx(T_SPINDLE), 18, 14, Font::R18, PREF_LABEL, PANEL);
-        text(tx(T_GANTRY), 18, 85, Font::R18, PREF_LABEL, PANEL);
+        double lo, hi;
+        field_limits(0, lo, hi);
+        field_label(T_SPINDLE, lo, hi, 14);
+        field_limits(1, lo, hi);
+        field_label(T_GANTRY, lo, hi, 85);
         text(tx(T_LANGUAGE), 18, 156, Font::R18, PREF_LABEL, PANEL);
         draw_fields();
         Button b;
@@ -2294,17 +2447,32 @@ namespace lathe {
         draw_keypad(249, 57);
     }
 
+    // A stop nobody planned, something that cannot be done, or (the menu's warning sign tapped)
+    // why the machine is not calibrated.
     void TouchUi::draw_warning() {
         std::string why;
-        bool        beeped;
+        bool        beeped, sign;
         {
             Lock l(_mutex);
             why    = _alert_text;
             beeped = _alert_beeped;
+            sign   = _sign_open && !_alert;
+        }
+        int title = beeped ? T_STOPPED_TITLE : T_PROBLEM_TITLE;
+        if (sign) {
+            LiveStatus live = _owner.live();
+            title           = T_NOT_CALIBRATED;
+            if (!_owner.motion_allowed()) {
+                why = tx(T_MOTION_OFF);
+            } else if (live.valid && live.status.has_pin(STOP_PIN)) {
+                why = tx(T_SIGN_ESTOP);
+            } else if (why.empty()) {
+                why = tx(T_NOT_CALIBRATED_WHY);  // else the stop or problem that lost the position
+            }
         }
         _lcd.fillScreen(PAPER);
         draw_sign(24, 21, 73, PAPER);
-        lines(tx(beeped ? T_STOPPED_TITLE : T_PROBLEM_TITLE), 116, 40, 30, Font::M25, INK, PAPER, 340, 2);
+        lines(tx(title), 116, 40, 30, Font::M25, INK, PAPER, 340, 2);
         lines(why, 24, 108, 23, Font::R18, INK, PAPER, 432, 5);
         Button a, b;
         a.id = B_MAIN_MENU, a.x = 24, a.y = 244, a.w = 209, a.h = 61, a.label = tx(T_MAIN_MENU), a.style = Style::No;
@@ -2336,11 +2504,13 @@ namespace lathe {
                     Lock l(_mutex);
                     v = _view;
                 }
-                const bool done = v.step != JobView::Step::Calibrating || v.axes_done >= 3;
-                // the bar: a third for each axis, creeping on while an axis is being found
-                int       axes  = done ? 3 : v.axes_done;
+                const bool done = v.step != JobView::Step::Calibrating || v.at_origin;
+                // the bar: a quarter for each switch and one for the way back to the origin,
+                // creeping on while one is under way
+                int       axes  = done ? 3 : std::min(3, v.switches_found);
                 double    creep = done ? 0 : 0.25 * (1 - std::exp(-double(ms % 60000) / 8000.0));
-                double    frac  = std::min(1.0, (axes + (axes < 3 ? creep : 0)) / 3.0);
+                double    frac  = done ? 1.0 : std::min(1.0, (axes + creep) / 4.0);
+                const bool going_back = !done && axes >= 3;
                 const int tx0 = 24 + text_width(tx(T_PROGRESS), Font::M18) + 16, tw = 456 - tx0;
                 _lcd.fillRoundRect(tx0, 123, tw, 11, 5, CAL_TRACK);
                 _lcd.fillRoundRect(tx0, 123, std::max(8, int(tw * frac)), 11, 5, CAL_FILL);
@@ -2362,8 +2532,11 @@ namespace lathe {
                         _lcd.fillCircle(x, y, 3, PENDING);
                     }
                 }
-                char t[32];
+                char t[48];
                 std::snprintf(t, sizeof(t), "%d%%", int(frac * 100 + 0.5));
+                if (going_back) {
+                    std::snprintf(t, sizeof(t), "%s  %d%%", tx(T_BACK_TO_ORIGIN), int(frac * 100 + 0.5));
+                }
                 _lcd.fillRect(0, 262, W, 24, PAPER);
                 text(done ? tx(T_ALL_CALIBRATED) : t, 240, 274, Font::R18, SMALL_STAT, PAPER, lgfx::middle_center);
                 break;
@@ -2521,10 +2694,11 @@ namespace lathe {
                 Lock l(_mutex);
                 _refusal.clear();  // typing again: the old reason goes
             }
+            _field_error.clear();
             if (p == Page::Depth) {
                 edit(_entry, id);
                 draw_entry();
-            } else if (p == Page::Diameters || p == Page::Preference) {
+            } else if (p == Page::Diameters || p == Page::Preference || p == Page::XTest) {
                 edit(_field[_field_sel], id);
                 draw_fields();
             }
@@ -2534,7 +2708,8 @@ namespace lathe {
             case B_RECALIBRATE: {
                 {
                     Lock l(_mutex);
-                    _alert = false;
+                    _alert     = false;
+                    _sign_open = false;
                 }
                 send_command(Do::Calibrate);
                 break;
@@ -2554,7 +2729,7 @@ namespace lathe {
                 _field[0]  = shown(_tube_rpm);
                 _field[1]  = shown(_cut_feed);
                 _field_sel = 0;
-                _pref_error.clear();
+                _field_error.clear();
                 Lock l(_mutex);
                 _pref = true;
                 _version++;
@@ -2562,10 +2737,8 @@ namespace lathe {
             }
             case B_WARN: {
                 Lock l(_mutex);
-                if (!_alert_text.empty()) {
-                    _alert = true;  // the last stop again
-                    _version++;
-                }
+                _sign_open = true;  // why the machine is not calibrated
+                _version++;
                 break;
             }
             case B_NEXT: {
@@ -2634,6 +2807,7 @@ namespace lathe {
             case B_FIELD_0:
             case B_FIELD_1:
                 _field_sel = id - B_FIELD_0;
+                _field_error.clear();
                 draw_fields();
                 break;
             case B_MAIN_MENU:
@@ -2645,15 +2819,15 @@ namespace lathe {
                     char         t[96];
                     if (!(rpm >= 1) || (x_max > 0 && rpm > x_max)) {
                         std::snprintf(t, sizeof(t), tx(T_SPINDLE_RANGE), x_max);
-                        _pref_error = t;
-                        _field_sel  = 0;
+                        _field_error = t;
+                        _field_sel   = 0;
                         draw_fields();
                         break;
                     }
                     if (!(feed >= 1) || (yz_max > 0 && feed > yz_max)) {
                         std::snprintf(t, sizeof(t), tx(T_GANTRY_RANGE), yz_max);
-                        _pref_error = t;
-                        _field_sel  = 1;
+                        _field_error = t;
+                        _field_sel   = 1;
                         draw_fields();
                         break;
                     }
@@ -2674,7 +2848,8 @@ namespace lathe {
                     _version++;
                 } else {
                     Lock l(_mutex);
-                    _alert = false;
+                    _alert     = false;
+                    _sign_open = false;
                     _version++;
                 }
                 break;
@@ -2692,6 +2867,13 @@ namespace lathe {
                     }
                 }
                 break;
+            case B_ZERO: {
+                Lock     l(_mutex);
+                JogEvent e;
+                e.kind = JogEvent::Kind::Origin;  // the job task goes back, or stops if it is going back
+                _jogs.push_back(e);
+                break;
+            }
             case B_XTEST:
             case B_TOUCH: {
                 Lock     l(_mutex);
@@ -2700,36 +2882,52 @@ namespace lathe {
                 _jogs.push_back(e);
                 _manual = false;
                 if (id == B_XTEST) {
-                    _xtest = true;
+                    _xtest     = true;
+                    _field[0]  = _xt_value[0].empty() ? XTEST_SECONDS : _xt_value[0];
+                    _field[1]  = _xt_value[1].empty() ? shown(_tube_rpm) : _xt_value[1];
+                    _field_sel = 0;
+                    _field_error.clear();
+                    _xt_note.clear();
                 } else {
                     _want_touch_calibration = true;
                 }
                 _version++;
                 break;
             }
-            case B_XT_RPM_0:
-            case B_XT_RPM_0 + 1:
-            case B_XT_RPM_0 + 2:
-            case B_XT_RPM_3: {
-                _xt_rpm_index = id - B_XT_RPM_0;
-                Lock l(_mutex);
-                _version++;
-                break;
-            }
-            case B_XT_PLUS1:
-            case B_XT_MINUS1:
-            case B_XT_RUN_PLUS:
-            case B_XT_RUN_MINUS:
+            case B_XT_CCW:
+            case B_XT_CW: {
+                double lo, hi;
                 if (machine_moving()) {
-                    say("X test: X is still turning. Press Stop first.");
+                    _field_error = tx(T_XT_MOVING);
+                    draw_fields();
                     break;
                 }
-                if (id == B_XT_RUN_PLUS || id == B_XT_RUN_MINUS) {
-                    send_command(Do::XTest, id == B_XT_RUN_PLUS ? 2.0 : -2.0, XTEST_RPM[_xt_rpm_index]);
-                } else {
-                    send_command(Do::XTest, id == B_XT_PLUS1 ? 1.0 : -1.0, XTEST_RPM[_xt_rpm_index]);
+                const double seconds = _field[0].empty() ? NAN : std::strtod(_field[0].c_str(), nullptr);
+                const double rpm     = _field[1].empty() ? NAN : std::strtod(_field[1].c_str(), nullptr);
+                char         t[96];
+                field_limits(0, lo, hi);
+                if (!(seconds >= lo && seconds <= hi)) {
+                    std::snprintf(t, sizeof(t), tx(T_XT_RANGE_S), lo, hi);
+                    _field_error = t;
+                    _field_sel   = 0;
+                    draw_fields();
+                    break;
                 }
+                field_limits(1, lo, hi);
+                if (!(rpm >= lo) || (hi > 0 && rpm > hi)) {
+                    std::snprintf(t, sizeof(t), tx(T_SPINDLE_RANGE), hi);
+                    _field_error = t;
+                    _field_sel   = 1;
+                    draw_fields();
+                    break;
+                }
+                _xt_value[0] = _field[0];
+                _xt_value[1] = _field[1];
+                // clockwise is forward (+X) unless config.yaml says otherwise (x_forward_clockwise)
+                const bool clockwise = id == B_XT_CW;
+                send_command(Do::XTest, rpm, seconds, clockwise == _owner._x_forward_clockwise ? 1 : -1);
                 break;
+            }
             case B_XT_STOP:
             case B_XT_BACK: {
                 uint8_t b = RT_JOG_CANCEL;  // ends a test turn or run at once (the position is kept)
@@ -2739,6 +2937,8 @@ namespace lathe {
                     _xt_stop_check = 1;
                 }
                 if (id == B_XT_BACK) {
+                    _xt_value[0] = _field[0];
+                    _xt_value[1] = _field[1];
                     Lock l(_mutex);
                     _xtest = false;
                     _version++;
