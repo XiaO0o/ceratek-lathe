@@ -178,6 +178,8 @@ namespace lathe {
 
         // The pictures and the left / right arrows, as the operator sees the machine.
         handler.item("switch_c_on_right", _switch_c_on_right);
+        // The X-motor test: its Clockwise button turns X forward (+, as the tube turns in a cut).
+        handler.item("x_forward_clockwise", _x_forward_clockwise);
     }
 
     CutSettings LatheScreen::cut_settings() const {

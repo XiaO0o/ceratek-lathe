@@ -24,7 +24,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 ASCII = "".join(chr(c) for c in range(0x20, 0x7F))
 FRENCH = "àâæçéèêëîïôœùûüÿÀÂÆÇÉÈÊËÎÏÔŒÙÛÜŸ«»’…°–—×"
-FULL = ASCII + FRENCH
+SIGNS = "µ"  # the micrometre of Step 3 (2026-12-01)
+FULL = ASCII + FRENCH + SIGNS
 DIGITS = " .-0123456789"
 CAPS = " 'ABCDEFGHIJKLMNOPQRSTUVWXYZÉÈÊÀÇ"
 
