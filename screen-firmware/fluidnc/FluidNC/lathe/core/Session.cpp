@@ -29,7 +29,7 @@ namespace lathe {
             case Refusal::Missing:
                 return "Enter both diameters, each more than 0.";
             case Refusal::TargetNotSmaller:
-                return "The target must be smaller than the diameter now.";
+                return "The target is larger than the diameter now.";
             case Refusal::LengthTooShort:
                 return "Move the blade along the tube to its far end first.";
         }
@@ -298,7 +298,21 @@ namespace lathe {
                 ui.refuse(Refusal::Missing, 0);
                 continue;
             }
-            if (!(target < current)) {
+            if (target == current) {
+                // Already at the target (2026-12-01): no cut, the question of Step 6 at once. Yes
+                // ends the job as there; no is Step 5 again.
+                result.target_od = target;
+                JobView v6       = step_view(JobView::Step::Result, 6);
+                v6.depth_mm      = _depth;
+                v6.current_od    = current;
+                v6.target_od     = target;
+                ui.view(v6);
+                if (ui.confirm("Is the outer diameter at your target?")) {
+                    break;
+                }
+                continue;
+            }
+            if (target > current) {
                 ui.refuse(Refusal::TargetNotSmaller, 0);
                 continue;
             }

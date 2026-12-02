@@ -238,7 +238,7 @@ lathe monitor
 3. **Step 3**：输入这一刀比上一刀再往管子里进多少 **µm**（微米，1 mm = 1000 µm；2026-12-01 起），第一刀从 Step 1 的位置算，按 `Confirm`。输入框下面写着范围：最少 10 µm，一刀最多 `max_pass_mm`（现在是 1 mm = 1000 µm）；输入的数不行时，这一行换成红色的原因，再按数字键范围就回来。
 4. **车削**：刀进到深度，管子转起来，刀从右往左车完整个长度，再退出来回到右端。屏幕上管子的条纹在转，刀在走，下面有进度条和"已走 / 总长 mm"。
 5. **Step 4**：`Please make sure the blade is touching the tube`。没碰到按 `NO, go back`，回到 Step 3 再输一个数；碰到了按 `YES`。
-6. **Step 5**：用卡尺量外径，输入现在的外径（Current）和想要的外径（Target），按 `Confirm`。机器自己算还要进多少（(现在 − 目标) ÷ 2）；超过 `max_pass_mm` 就自动分几刀车。目标比现在大时框会变黄，写着 `Target exceeds current.`。
+6. **Step 5**：用卡尺量外径，输入现在的外径（Current）和想要的外径（Target），按 `Confirm`。机器自己算还要进多少（(现在 − 目标) ÷ 2）；超过 `max_pass_mm` 就自动分几刀车。目标比现在大时框会变黄，写着 `Target exceeds current.`。两个数一样时不车，直接跳到 Step 6 问是否到了目标（2026-12-01 起）。
 7. **Step 6**：`Is the outer diameter at your target?`。不够按 `NO, go back`，回 Step 5 再量再输（两个框里还是上次的数）；到了按 `YES`，刀回原点，回主菜单。
 
 **蜂鸣器和警告：**

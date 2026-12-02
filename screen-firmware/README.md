@@ -78,7 +78,7 @@ the 480 x 320 screen; the details from the group's discussion):
     tube turns, out, back to the start end).
   - Step 4: does the blade touch? No: Step 3 again.
   - Step 5: the diameter now and the one wanted. The difference on the radius is cut, split into
-    cuts of at most `max_pass_mm`.
+    cuts of at most `max_pass_mm`. The same diameter twice: no cut, Step 6 at once.
   - Step 6: at the target? No: Step 5 again. Yes: back to the origin.
   - The arrows: a tap moves 0.1 mm (Y) or 1 mm (Z); held, they move until let go, faster after
     1.5 s but never toward the tube.
@@ -118,8 +118,11 @@ the 480 x 320 screen; the details from the group's discussion):
   a speed over it turns its box amber at once, with a warning above the keypad, and it is
   neither saved nor used. Both pages show each box's range. Note: on 2026-11-27, 240 shook on the
   desk (stand-in motor, no load).
-- PC tests: 65 (the Y / Z1 / Z2 steps, Back to zero and its Stop, the X test's jog, its range and
-  the start-up alarm).
+- Step 5 with the same diameter now and wanted: nothing is cut, and Step 6 asks at once whether
+  the tube is at the target. Yes ends the job as in Step 6 (the blade goes back to the origin,
+  then the main menu); no is Step 5 again. Only a target larger than the diameter now is refused.
+- PC tests: 67 (the Y / Z1 / Z2 steps, Back to zero and its Stop, the X test's jog, its range and
+  the start-up alarm, the same diameter twice in Step 5).
 
 FluidNC v4.1.1 plus one added module, `lathe_screen`, that drives the MKS TS35-R on the MKS
 DLC32 and runs the operator's guided sequence on the controller, so the lathe can be used
@@ -168,7 +171,7 @@ FluidNC's polling task; core 1 (FluidNC's motion loop, priority 2) is left alone
 
 ## Status
 
-- Core logic: 65 PC tests pass (2026-12-01, clang++ on macOS, no warnings).
+- Core logic: 67 PC tests pass (2026-12-01, clang++ on macOS, no warnings).
 - 2026-11-21: built for the ESP32 (PlatformIO espressif32 6.10.0, Arduino core 2.0.17) and run on
   the bench board: screen, touch, inputs, homing (success, alarm 8, alarm 9), the guided job and the
   stop switch (T8) all worked. Fixes made after that run: limit pins rearmed at the start and end of
