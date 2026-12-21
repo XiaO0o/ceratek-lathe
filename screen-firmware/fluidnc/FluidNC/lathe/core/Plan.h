@@ -30,12 +30,19 @@ namespace lathe {
         double cut_feed_mm_per_min;   // the gantry speed: along the tube while cutting, and in to the depth
         int    y_toward_tube;         // +1 or -1
         int    z_cut_direction;       // +1 or -1: from switch C toward switch A
-        double jog_feed_mm_per_min;   // moves with the blade clear of the tube; the arrows at first
-        double fast_feed_mm_per_min;  // the arrows once held a while (never toward the tube)
+        double jog_feed_mm_per_min;   // the arrows: a tap, and a hold at first
+        double fast_feed_mm_per_min;  // the arrows once held a while (never toward the tube), and Back to zero
         double y_travel_mm;           // how far Y may go from the origin toward the tube
         double z_travel_mm;           // how far Z may go from the origin toward switch A
         double tube_rpm;              // the spindle speed: the tube turns during each cut
         bool   rotate = true;         // the tube (X) turns during the cut
+        // The other moves, each at its own speed in mm/min (2026-12-03). The travel speed: before
+        // and after each cut (out from the tube, to the start end, back), back to the origin when
+        // the job ends, and back into place after switch A ends Step 2. The calibration: along
+        // the tube to switch A, then from A back to the origin.
+        double travel_feed_mm_per_min             = 480.0;
+        double switch_a_feed_mm_per_min           = 360.0;
+        double calibration_return_feed_mm_per_min = 960.0;
         // A length that ends at switch A stops this much short of where A was touched.
         double switch_a_margin_mm = 1.0;
         // Switch C to switch A as the calibration measured it (0: not yet). The arrows and the cut

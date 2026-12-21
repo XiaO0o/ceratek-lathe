@@ -55,7 +55,13 @@ namespace lathe {
         Missing,          // Step 5: a diameter is empty or not above 0
         TargetNotSmaller, // Step 5: the target is larger than the diameter now (the same: Step 6 at once)
         LengthTooShort,   // Step 2: the blade was hardly moved along the tube
+        DiameterTooLarge, // Step 5: a diameter above MAX_DIAMETER_MM
     };
+
+    // Step 5's diameters are typed in whole µm (2026-12-03), from 1 µm to 99999 µm: five digits,
+    // about 100 mm, more than any tube the lathe holds.
+    constexpr double MIN_DIAMETER_MM = 0.001;
+    constexpr double MAX_DIAMETER_MM = 99.999;
     std::string describe(Refusal why, double value);  // in English, for the log and the tests
 
     // What the job is doing now, with its numbers, for the screen's pages. Fields not named for

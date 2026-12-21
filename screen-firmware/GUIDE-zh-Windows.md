@@ -235,10 +235,10 @@ lathe monitor
 **完整走一遍（New Job）：**
 1. **Step 1**：用上下键把刀移到管子右端，靠近管子（可以点一下一点点挪），按 `Next`。
 2. **Step 2**：用左右键把刀沿管子移到最左边（管子的另一头），按 `Next`。机器记下两头，就知道管子多长。最远只能走到 A 前面 1 mm（`switch_a_margin_mm`）；万一还是碰到了 A（比如丢步），长度就算到 A 前面 1 mm，机器重新校准一次，再把刀送回刚才的位置。
-3. **Step 3**：输入这一刀比上一刀再往管子里进多少 **µm**（微米，1 mm = 1000 µm；2026-12-01 起），第一刀从 Step 1 的位置算，按 `Confirm`。输入框下面写着范围：最少 10 µm，一刀最多 `max_pass_mm`（现在是 1 mm = 1000 µm）；输入的数不行时，这一行换成红色的原因，再按数字键范围就回来。
+3. **Step 3**：输入这一刀比上一刀再往管子里进多少 **µm**（微米，1 mm = 1000 µm；2026-12-01 起），第一刀从 Step 1 的位置算，按 `Confirm`。输入框下面写着范围：最少 10 µm，一刀最多 `max_pass_mm`（现在是 1 mm = 1000 µm）；输入的数不行时，这一行换成红色的原因，再按数字键范围就回来。只能输整数 µm，位数最多和上限一样（现在 4 位），多按的数字不会进框（2026-12-03 起）。
 4. **车削**：刀进到深度，管子转起来，刀从右往左车完整个长度，再退出来回到右端。屏幕上管子的条纹在转，刀在走，下面有进度条和"已走 / 总长 mm"。
 5. **Step 4**：`Please make sure the blade is touching the tube`。没碰到按 `NO, go back`，回到 Step 3 再输一个数；碰到了按 `YES`。
-6. **Step 5**：用卡尺量外径，输入现在的外径（Current）和想要的外径（Target），按 `Confirm`。机器自己算还要进多少（(现在 − 目标) ÷ 2）；超过 `max_pass_mm` 就自动分几刀车。目标比现在大时框会变黄，写着 `Target exceeds current.`。两个数一样时不车，直接跳到 Step 6 问是否到了目标（2026-12-01 起）。
+6. **Step 5**：用卡尺量外径，输入现在的外径（Current）和想要的外径（Target），单位是 **µm**（2026-12-03 起，比如 9.87 mm 输 9870），只能输整数，最多 5 位（1–99999 µm，框下面写着范围），按 `Confirm`。机器自己算还要进多少（(现在 − 目标) ÷ 2）；超过 `max_pass_mm` 就自动分几刀车。目标比现在大时框会变黄，写着 `Target exceeds current.`。两个数一样时不车，直接跳到 Step 6 问是否到了目标（2026-12-01 起）。
 7. **Step 6**：`Is the outer diameter at your target?`。不够按 `NO, go back`，回 Step 5 再量再输（两个框里还是上次的数）；到了按 `YES`，刀回原点，回主菜单。
 
 **蜂鸣器和警告：**
@@ -254,7 +254,11 @@ lathe monitor
 - `cut_feed_mm_per_min`：走刀速度的初始值（Preference 里存过数的话用存的数）。
 - `tube_rpm`：管子转速的初始值（现在是 180；Preference 里存过数的话用存的数）。
 - `switch_a_margin_mm`：Step 2 碰到 A 时，长度停在 A 前面多少 mm（现在是 1.0）。
-- `jog_feed_mm_per_min`：箭头键和不车削时移动的速度（现在是 120）。
+- `jog_feed_mm_per_min`：箭头键的速度（现在是 120；按住一会儿变成 4 倍，但朝管子方向不加快）。
+- `travel_feed_mm_per_min`：每刀前后的进退（退出、回起点）、做完回原点的速度（现在是 480）。
+- `switch_a_feed_mm_per_min`：校准时沿管子找开关 A 的速度（现在是 360）。
+- `calibration_return_feed_mm_per_min`：校准完从 A 回原点的速度（现在是 960）。
+- `y:` 和 `z:` 下面 `homing:` 里的 `seek_mm_per_min`：校准时找开关 B、C 的速度（现在是 240）。
 - `switch_c_on_right`：原点（开关 C）在管子右端（现在是 `true`，和实际机器一致）。
 - `x_forward_clockwise`：X 测试的 `Clockwise` 是不是 X 正转（现在是 `true`）。看到的方向反了就改成 `false`。
 - `x:` 下面的 `max_rate_mm_per_min`：管子转速上限（现在是 240 rev/min）。Preference 和 X 测试都不让超过它。

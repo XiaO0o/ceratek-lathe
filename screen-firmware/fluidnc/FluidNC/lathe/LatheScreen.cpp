@@ -174,6 +174,9 @@ namespace lathe {
         handler.item("y_toward_tube", _y_toward_tube, -1, 1);
         handler.item("z_cut_direction", _z_cut_direction, -1, 1);
         handler.item("jog_feed_mm_per_min", _jog_feed_mm_per_min);
+        handler.item("travel_feed_mm_per_min", _travel_feed_mm_per_min);
+        handler.item("switch_a_feed_mm_per_min", _switch_a_feed_mm_per_min);
+        handler.item("calibration_return_feed_mm_per_min", _calibration_return_feed_mm_per_min);
         handler.item("switch_a_margin_mm", _switch_a_margin_mm);
 
         // The pictures and the left / right arrows, as the operator sees the machine.
@@ -192,6 +195,11 @@ namespace lathe {
         CutSettings s { _max_pass_mm, _cut_feed_mm_per_min, int(_y_toward_tube), int(_z_cut_direction), _jog_feed_mm_per_min, fast,
                         travel(Y_AXIS), travel(Z_AXIS), _tube_rpm };
         s.switch_a_margin_mm = _switch_a_margin_mm;
+        // The other moves at their own speeds, also at most as fast as Y and Z may go.
+        auto capped = [yz_max](double feed) { return yz_max > 0 && feed > yz_max ? yz_max : feed; };
+        s.travel_feed_mm_per_min             = capped(_travel_feed_mm_per_min);
+        s.switch_a_feed_mm_per_min           = capped(_switch_a_feed_mm_per_min);
+        s.calibration_return_feed_mm_per_min = capped(_calibration_return_feed_mm_per_min);
         return s;
     }
 

@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "Display.h"
+#include "core/Entry.h"
 #include "core/Session.h"
 
 namespace lathe {
@@ -153,6 +154,7 @@ namespace lathe {
         void draw_fields();
         void field_label(int word, double lo, double hi, int y);  // a box's name and its range
         bool field_limits(int i, double& lo, double& hi);         // the preferences and the X test
+        EntryRule entry_rule(int i);                              // what box i of the page takes
         void draw_footer(bool next_enabled);
 
         // pages

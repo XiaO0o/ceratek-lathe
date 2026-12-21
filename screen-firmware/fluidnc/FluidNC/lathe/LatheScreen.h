@@ -152,6 +152,11 @@ namespace lathe {
         bool    _switch_c_on_right   = true;  // as the operator sees it: switch C (the origin) at the tube's right end
         bool    _x_forward_clockwise = true;  // the X-motor test: a forward (+X) turn is clockwise as the operator sees it
 
+        // The other moves' speeds in mm/min (2026-12-03); see CutSettings in core/Plan.h.
+        float _travel_feed_mm_per_min             = 480.0f;
+        float _switch_a_feed_mm_per_min           = 360.0f;
+        float _calibration_return_feed_mm_per_min = 960.0f;
+
     private:
         ByteQueue _inbox { 4096 };
         ByteQueue _outbox { 1024 };
