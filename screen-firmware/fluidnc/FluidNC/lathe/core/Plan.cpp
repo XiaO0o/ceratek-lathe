@@ -38,6 +38,15 @@ namespace lathe {
         if (!(jog_feed_mm_per_min > 0) || !(fast_feed_mm_per_min > 0)) {
             return "jog_feed_mm_per_min must be greater than zero";
         }
+        if (!(travel_feed_mm_per_min > 0)) {
+            return "travel_feed_mm_per_min must be greater than zero";
+        }
+        if (!(switch_a_feed_mm_per_min > 0)) {
+            return "switch_a_feed_mm_per_min must be greater than zero";
+        }
+        if (!(calibration_return_feed_mm_per_min > 0)) {
+            return "calibration_return_feed_mm_per_min must be greater than zero";
+        }
         if (!(tube_rpm > 0)) {
             return "tube_rpm must be greater than zero";
         }
@@ -55,7 +64,7 @@ namespace lathe {
 
     std::vector<std::string> pass_gcode(double y_clear, double y_cut, double z_start, double z_end, const CutSettings& s) {
         const std::string cut    = fixed(s.cut_feed_mm_per_min, 1);
-        const std::string travel = fixed(s.jog_feed_mm_per_min, 1);
+        const std::string travel = fixed(s.travel_feed_mm_per_min, 1);
         // Along the length at the cut feed while the tube turns at tube_rpm. X (turns) and Z
         // (mm) move together in one line, so the feed is for the combined length.
         const double length  = std::fabs(z_end - z_start);
@@ -95,7 +104,7 @@ namespace lathe {
     }
 
     std::vector<std::string> return_gcode(const CutSettings& s) {
-        std::string travel = fixed(s.jog_feed_mm_per_min, 1);
+        std::string travel = fixed(s.travel_feed_mm_per_min, 1);
         return { "G21 G90", "G1 Y0.000 F" + travel, "G1 Z0.000 F" + travel };
     }
 

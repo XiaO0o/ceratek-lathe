@@ -78,7 +78,7 @@ the 480 x 320 screen; the details from the group's discussion):
     tube turns, out, back to the start end).
   - Step 4: does the blade touch? No: Step 3 again.
   - Step 5: the diameter now and the one wanted. The difference on the radius is cut, split into
-    cuts of at most `max_pass_mm`.
+    cuts of at most `max_pass_mm`. The same diameter twice: no cut, Step 6 at once.
   - Step 6: at the target? No: Step 5 again. Yes: back to the origin.
   - The arrows: a tap moves 0.1 mm (Y) or 1 mm (Z); held, they move until let go, faster after
     1.5 s but never toward the tube.
@@ -96,6 +96,59 @@ the 480 x 320 screen; the details from the group's discussion):
   and A), the depth rounds without cutting, the map, the per-tube speed questions, Ready to cut and Tube finished. Config: `max_pass_mm`
   replaces `depth_step_mm`; `switch_c_on_right` replaces the two map settings (switch C is at the
   right end of the tube as the operator sees it, as on the machine).
+
+**2026-12-01 (the group's review of the screen):**
+- Calibration shows its three switches as Y, Z1 and Z2 (switches B, C and A, in the order they
+  are found), then "Back to the origin…" until the blade is there. X has nothing to calibrate.
+- Manual Control: `Back to zero` takes the blade to the origin of the last calibration, Y out
+  from the tube first, then Z along it, fast. Its button turns into `Stop` while the blade goes
+  back. The machine keeps that zero until a stop loses the position; then it calibrates first.
+- X-motor test, rebuilt from Kou's sketch: `Test Duration` (5-60 s) and `Spindle Speed`
+  (1-240 rev/min) typed on the keypad, then `Counter-clockwise` or `Clockwise`. That is one jog
+  of speed x time / 60 turns (at most 240), with `Stop` while it turns, and `Back`.
+  `x_forward_clockwise` in the config says which way is clockwise (now: forward, +X). The old
+  speed choices, +1 turn and Run (`Machine::spin`, 1000 turns) are gone.
+- The warning sign on the menu can be tapped. It opens a page that says why the machine is not
+  calibrated: the stop that lost the position, the stop switch, `allow_motion`, or no
+  calibration since power-on.
+- Step 3 is typed in µm, with its range under the box (10 µm to `max_pass_mm`, now
+  1000 µm); a refused value shows its reason there instead, in red. The job still works in mm.
+  The fonts now have µ.
+- X's `max_rate` is 240 rev/min, the spindle's upper limit. On the Preference page and the X test,
+  a speed over it turns its box amber at once, with a warning above the keypad, and it is
+  neither saved nor used. Both pages show each box's range. Note: on 2026-11-27, 240 shook on the
+  desk (stand-in motor, no load).
+- Step 5 with the same diameter now and wanted: nothing is cut, and Step 6 asks at once whether
+  the tube is at the target. Yes ends the job as in Step 6 (the blade goes back to the origin,
+  then the main menu); no is Step 5 again. Only a target larger than the diameter now is refused.
+- PC tests: 67 (the Y / Z1 / Z2 steps, Back to zero and its Stop, the X test's jog, its range and
+  the start-up alarm, the same diameter twice in Step 5).
+
+**2026-12-03 (faster moves, the user's values, mm/min):**
+- Calibration: switches B and C at 240 (homing `seek_mm_per_min`, was 120; the 2 mm pull-off
+  stays at 60), along the tube to switch A at 360 (`switch_a_feed_mm_per_min`), then back to the
+  origin at 960 (`calibration_return_feed_mm_per_min`).
+- Before and after each cut (out from the tube, to the start end, back), back to the origin when
+  the job ends, and back into place after switch A ends Step 2: 480 (`travel_feed_mm_per_min`).
+- Unchanged: the arrows (`jog_feed_mm_per_min` 120, 480 once held, never faster toward the tube),
+  Back to zero (480), the cut itself (the gantry speed, 60 unless saved on the Preference page)
+  and Y's and Z's upper limit (960).
+- Switch A is now taken where the probe report (`[PRB:...]`) says it closed, not where the blade
+  stopped. At 360 mm/min the blade stops about 1 mm past the switch (on the machine: closed at
+  Z 155.64, stopped at 156.70), so the old length put the arrows' far end (1 mm short of A) just
+  past the switch.
+- Step 5's diameters are typed in whole µm, like Step 3 (the job still works in mm). Step 6
+  shows the target in µm too. The range, 1–99999 µm, is under the boxes; the job refuses a
+  diameter above 99.999 mm (`Refusal::DiameterTooLarge`). A target above the diameter now is
+  still refused (`TargetNotSmaller`, the boxes turn amber as it is typed).
+- Every keypad box takes at most as many whole digits as its largest value has, and decimals only
+  where they make sense (`core/Entry.h`): Step 3 and Step 5 whole µm (now 4 and 5 digits), the
+  Preference page and the X test one decimal (spindle 3 digits, gantry 3, test time 2). A key
+  beyond that is ignored, so nothing can run out of its box. A value is never shown in exponent
+  form any more (99999999 was shown as "1e+08", and read back as 100000000).
+- PC tests: 73; each speed now has its own number in the tests, so they check which speed every
+  move uses; the simulator's probe stops past switch A and reports where it closed; the keypad
+  limits, the µm reading and the largest diameter are tested.
 
 FluidNC v4.1.1 plus one added module, `lathe_screen`, that drives the MKS TS35-R on the MKS
 DLC32 and runs the operator's guided sequence on the controller, so the lathe can be used
@@ -144,7 +197,7 @@ FluidNC's polling task; core 1 (FluidNC's motion loop, priority 2) is left alone
 
 ## Status
 
-- Core logic: 55 PC tests pass (2026-11-27, clang++ on macOS, no warnings).
+- Core logic: 67 PC tests pass (2026-12-01, clang++ on macOS, no warnings).
 - 2026-11-21: built for the ESP32 (PlatformIO espressif32 6.10.0, Arduino core 2.0.17) and run on
   the bench board: screen, touch, inputs, homing (success, alarm 8, alarm 9), the guided job and the
   stop switch (T8) all worked. Fixes made after that run: limit pins rearmed at the start and end of

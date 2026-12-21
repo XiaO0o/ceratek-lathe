@@ -67,13 +67,6 @@ namespace lathe {
         command(std::string("$J=G90 G21 ") + axis + fixed(target, 4) + " F" + f);
     }
 
-    void Machine::spin(double rpm, int direction) {
-        require_idle();
-        char f[32];
-        std::snprintf(f, sizeof(f), "%g", rpm);
-        command("$J=G91 G21 X" + fixed((direction < 0 ? -1 : 1) * MAX_TURNS_PER_MOVE, 4) + " F" + f);
-    }
-
     void Machine::jog_cancel(double timeout_s) {
         link.realtime(RT_JOG_CANCEL);
         wait_until_idle(timeout_s);

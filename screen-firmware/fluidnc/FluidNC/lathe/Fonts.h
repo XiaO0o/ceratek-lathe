@@ -7,15 +7,15 @@
 
 namespace lathe {
     namespace fonts {
-        extern const uint8_t R16[];  // Roboto Regular 16 px, 135 characters
+        extern const uint8_t R16[];  // Roboto Regular 16 px, 136 characters
         extern const size_t  R16_size;
-        extern const uint8_t R18[];  // Roboto Regular 18 px, 135 characters
+        extern const uint8_t R18[];  // Roboto Regular 18 px, 136 characters
         extern const size_t  R18_size;
-        extern const uint8_t M18[];  // Roboto Medium 18 px, 135 characters
+        extern const uint8_t M18[];  // Roboto Medium 18 px, 136 characters
         extern const size_t  M18_size;
-        extern const uint8_t M21[];  // Roboto Medium 21 px, 135 characters
+        extern const uint8_t M21[];  // Roboto Medium 21 px, 136 characters
         extern const size_t  M21_size;
-        extern const uint8_t M25[];  // Roboto Medium 25 px, 135 characters
+        extern const uint8_t M25[];  // Roboto Medium 25 px, 136 characters
         extern const size_t  M25_size;
         extern const uint8_t R30[];  // Roboto Regular 30 px, 13 characters
         extern const size_t  R30_size;

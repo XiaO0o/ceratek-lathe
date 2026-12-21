@@ -50,9 +50,6 @@ namespace lathe {
         // early with jog_cancel(), which keeps the position.
         void jog_start(char axis, double target, double feed);
         void jog_cancel(double timeout_s = 10.0);
-        // The X test's Run: the tube (X) turns by one jog of MAX_TURNS_PER_MOVE turns (Plan.h
-        // says why no more) until jog_cancel() or the end of the jog. Needs Idle, no alarm.
-        void spin(double rpm, int direction = 1);
         // A soft reset: every motor stops at once, the position is lost (homing needed). Unlike
         // recover() it does not unlock the controller.
         void reset();
