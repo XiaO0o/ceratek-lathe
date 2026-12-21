@@ -32,6 +32,8 @@ namespace lathe {
                 return "The target is larger than the diameter now.";
             case Refusal::LengthTooShort:
                 return "Move the blade along the tube to its far end first.";
+            case Refusal::DiameterTooLarge:
+                return format("Enter a diameter of at most %.3f mm.", value);
         }
         return "";
     }
@@ -221,15 +223,27 @@ namespace lathe {
         // Switch A: along the tube until it is touched. A probing move (G38.2) stops there without
         // an alarm. Meanwhile the blade stays a little toward the tube, clear of switch B.
         ui.say("Calibrating: along the tube to switch A.");
-        const std::string travel = fixed(settings.jog_feed_mm_per_min, 1);
-        const std::string fast   = fixed(settings.fast_feed_mm_per_min, 1);
-        const double      a_z    = settings.z_cut_direction * settings.z_travel_mm;
-        machine.run({ "G21 G90", "G1 Y" + fixed(settings.y_toward_tube * 5.0, 3) + " F" + travel, "G38.2 Z" + fixed(a_z, 3) + " F" + travel });
+        const std::string to_a = fixed(settings.switch_a_feed_mm_per_min, 1);
+        const std::string back = fixed(settings.calibration_return_feed_mm_per_min, 1);
+        const double      far  = settings.z_cut_direction * settings.z_travel_mm;
+        const size_t      mark = machine.link.unsolicited.size();
+        machine.run({ "G21 G90", "G1 Y" + fixed(settings.y_toward_tube * 5.0, 3) + " F" + to_a, "G38.2 Z" + fixed(far, 3) + " F" + to_a });
         Status s = machine.status();
         if (!s.has_mpos || s.mpos.size() < 3) {
             throw MachineError("The controller did not report its position at switch A.");
         }
-        const double length = std::fabs(s.mpos[2]);
+        // A is where the probe report says the switch closed. The blade stops a little past it,
+        // the more the faster it went (seen 2026-12-03 at 360 mm/min: closed at Z 155.64, stopped
+        // at 156.70), and the arrows and the cut must stop short of the switch itself.
+        double a_z = s.mpos[2];
+        for (const auto& line : machine.link.unsolicited.since(mark)) {
+            std::vector<double> where;
+            bool                touched = false;
+            if (parse_probe(line, where, touched) && touched && where.size() >= 3) {
+                a_z = where[2];
+            }
+        }
+        const double length = std::fabs(a_z);
         ui.say(format("Switch A is %.1f mm from switch C.", length));
         v.switches_found = 3;
         ui.view(v);
@@ -238,7 +252,7 @@ namespace lathe {
         // switches B and C (their pull-off), so a switch touched on the way means lost steps.
         ui.say("Calibrating: back to the origin.");
         try {
-            machine.run({ "G1 Z0.000 F" + fast, "G1 Y0.000 F" + fast });
+            machine.run({ "G1 Z0.000 F" + back, "G1 Y0.000 F" + back });
         } catch (const Stopped& e) {
             if (ui.stopped_on_purpose()) {
                 throw;  // the operator's stop: the caller says so
@@ -296,6 +310,10 @@ namespace lathe {
             ui.ask_diameters(current, target);
             if (!(current > 0) || !(target > 0)) {
                 ui.refuse(Refusal::Missing, 0);
+                continue;
+            }
+            if (current > MAX_DIAMETER_MM + 1e-9 || target > MAX_DIAMETER_MM + 1e-9) {
+                ui.refuse(Refusal::DiameterTooLarge, MAX_DIAMETER_MM);  // the screen cannot type more
                 continue;
             }
             if (target == current) {
@@ -402,7 +420,7 @@ namespace lathe {
                 _z_end           = a_z - settings.z_cut_direction * std::min(settings.switch_a_margin_mm, std::fabs(a_z - _z_start));
                 ui.say(format("Switch A at Z %.1f: the length ends %.1f mm before it.", a_z, settings.switch_a_margin_mm));
                 settings.a_mm      = calibrate(machine, settings, ui);
-                std::string travel = fixed(settings.jog_feed_mm_per_min, 1);
+                std::string travel = fixed(settings.travel_feed_mm_per_min, 1);
                 machine.run({ "G21 G90", "G1 Z" + fixed(_z_end, 3) + " F" + travel, "G1 Y" + fixed(_y_ref, 3) + " F" + travel });
             }
             result.length_mm = std::fabs(_z_end - _z_start);

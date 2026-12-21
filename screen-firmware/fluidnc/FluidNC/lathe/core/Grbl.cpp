@@ -182,6 +182,26 @@ namespace lathe {
         return true;
     }
 
+    bool parse_probe(const std::string& line, std::vector<double>& where, bool& touched) {
+        std::string t = trim(line);
+        if (t.size() < 8 || t.rfind("[PRB:", 0) != 0 || t.back() != ']') {
+            return false;
+        }
+        std::string body  = t.substr(5, t.size() - 6);  // "x,y,z:1"
+        size_t      colon = body.rfind(':');
+        if (colon == std::string::npos) {
+            return false;
+        }
+        std::string flag = trim(body.substr(colon + 1));
+        std::vector<double> v;
+        if ((flag != "0" && flag != "1") || !parse_floats(body.substr(0, colon), v)) {
+            return false;
+        }
+        where   = v;
+        touched = flag == "1";
+        return true;
+    }
+
     bool is_status_report(const std::string& line) {
         std::string t = trim(line);
         return t.size() >= 3 && t.front() == '<' && t.back() == '>';

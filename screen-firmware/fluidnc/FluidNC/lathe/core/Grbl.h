@@ -40,6 +40,10 @@ namespace lathe {
     // where the Python raises ValueError.
     bool parse_status(const std::string& line, Status& out);
 
+    // Parse a probe report, "[PRB:x,y,z:1]": where the probe input closed (machine coordinates)
+    // and whether the probing move touched it (1) or not (0). False if the line is not one.
+    bool parse_probe(const std::string& line, std::vector<double>& where, bool& touched);
+
     std::string trim(const std::string& s);
     bool        starts_with_nocase(const std::string& s, const char* prefix);
     bool        is_digits(const std::string& s);

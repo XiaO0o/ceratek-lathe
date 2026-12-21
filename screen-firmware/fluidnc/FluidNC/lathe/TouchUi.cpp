@@ -171,7 +171,6 @@ namespace lathe {
             T_NEXT_WHEN_READY,
             T_NEXT,
             T_STEP3,
-            T_UNIT_MM,
             T_CONFIRM,
             T_DEL,
             T_CUTTING,
@@ -211,7 +210,6 @@ namespace lathe {
             T_MOTION_OFF,
             T_REF_TOO_SMALL,
             T_REF_ONE_CUT,
-            T_REF_NO_ROOM,
             T_REF_MISSING,
             T_REF_TARGET,
             T_REF_LENGTH,
@@ -232,8 +230,9 @@ namespace lathe {
             T_NOT_CALIBRATED_WHY,
             T_SIGN_ESTOP,
             T_UNIT_UM,
-            T_DEPTH_RANGE,
+            T_RANGE_UM,
             T_REF_NO_ROOM_UM,
+            T_REF_DIAMETER_MAX,
             T_COUNT
         };
         struct Words {
@@ -268,7 +267,6 @@ namespace lathe {
             { "Click Next when ready.", "Appuyez sur Suivant." },
             { "Next", "Suivant" },
             { "Type in the distance\nyou want the blade\nto move towards\nthe tube.", "Saisissez la distance\nde déplacement\nde la lame vers\nle tube." },
-            { "Unit: mm", "Unité : mm" },
             { "Confirm", "Confirmer" },
             { "DEL", "EFF" },
             { "Cutting tube…", "Découpe du tube…" },
@@ -279,7 +277,7 @@ namespace lathe {
             { "Current outer diameter", "Diamètre actuel" },
             { "Target outer diameter", "Diamètre cible" },
             { "Is the outer diameter\nat your target?", "Le diamètre extérieur\nest-il correct ?" },
-            { "Target: %s mm", "Cible : %s mm" },
+            { "Target: %s µm", "Cible : %s µm" },
             { "Back to the origin…", "Retour à l'origine…" },
             { "Abort this job?", "Annuler ce travail ?" },
             { "Return to the main menu?\nCurrent job progress will be discarded.", "Retour au menu principal ?\nLa progression sera perdue." },
@@ -308,7 +306,6 @@ namespace lathe {
             { "Motion is off: allow_motion is false.", "Mouvement désactivé : allow_motion est false." },
             { "Enter at least %.0f µm.", "Au moins %.0f µm." },
             { "At most %.0f µm in one cut.", "Au plus %.0f µm par passe." },
-            { "Too deep: %.2f mm left.", "Trop profond : %.2f mm max." },
             { "Enter a diameter > 0.", "Diamètre requis > 0." },
             { "Target exceeds current.", "Cible > diamètre actuel." },
             { "Move along the tube first.", "Déplacez d'abord la lame." },
@@ -333,6 +330,7 @@ namespace lathe {
             { "Unit: µm", "Unité : µm" },
             { "Range: %.0f–%.0f µm", "Plage : %.0f–%.0f µm" },
             { "Too deep: %.0f µm left.", "Trop profond : %.0f µm max." },
+            { "At most %.0f µm.", "Au plus %.0f µm." },
         };
 
         // The pictures on the buttons
@@ -382,14 +380,8 @@ namespace lathe {
             }
         }
 
-        std::string shown(double v) {
-            if (std::isnan(v)) {
-                return "";
-            }
-            char t[24];
-            std::snprintf(t, sizeof(t), "%g", v);
-            return std::strlen(t) <= 9 ? t : "";
-        }
+        // A value in a box (2026-12-03): no "1e+08", see core/Entry.h. µm boxes pass 0 decimals.
+        std::string shown(double v, int decimals = 1) { return entry_text(v, decimals); }
     }  // namespace
 
     TouchUi::TouchUi(LatheScreen& owner) : _owner(owner) {
@@ -419,13 +411,8 @@ namespace lathe {
         _version++;
     }
 
-    // `value` is in mm; Step 3 shows it in µm (2026-12-01).
+    // `value` is in mm; Steps 3 and 5 show it in µm (2026-12-01 and 2026-12-03).
     void TouchUi::refuse(Refusal why, double value) {
-        bool step3;
-        {
-            Lock l(_mutex);
-            step3 = _view.step == JobView::Step::Depth;
-        }
         char t[96];
         switch (why) {
             case Refusal::TooSmall:
@@ -435,11 +422,10 @@ namespace lathe {
                 std::snprintf(t, sizeof(t), tx(T_REF_ONE_CUT), value * 1000);
                 break;
             case Refusal::NoRoom:
-                if (step3) {
-                    std::snprintf(t, sizeof(t), tx(T_REF_NO_ROOM_UM), value * 1000);
-                } else {
-                    std::snprintf(t, sizeof(t), tx(T_REF_NO_ROOM), value);
-                }
+                std::snprintf(t, sizeof(t), tx(T_REF_NO_ROOM_UM), value * 1000);
+                break;
+            case Refusal::DiameterTooLarge:
+                std::snprintf(t, sizeof(t), tx(T_REF_DIAMETER_MAX), value * 1000);
                 break;
             case Refusal::Missing:
                 std::snprintf(t, sizeof(t), "%s", tx(T_REF_MISSING));
@@ -491,14 +477,12 @@ namespace lathe {
 
     // Step 3, typed in µm (2026-12-01); the job works in mm.
     double TouchUi::ask_number(const std::string& prompt) {
-        std::string a   = wait_answer(Ask::Number, prompt);
-        char*       end = nullptr;
-        double      v   = std::strtod(a.c_str(), &end);
-        return (!a.empty() && end == a.c_str() + a.size()) ? v / 1000.0 : NAN;  // NaN: refused by the job as too small
+        return um_to_mm(wait_answer(Ask::Number, prompt));  // NaN: refused by the job as too small
     }
 
     bool TouchUi::confirm(const std::string& prompt) { return wait_answer(Ask::Confirm, prompt) == "y"; }
 
+    // Step 5, typed in µm (2026-12-03); the job works in mm.
     void TouchUi::ask_diameters(double& current, double& target) {
         {
             Lock l(_mutex);
@@ -508,8 +492,8 @@ namespace lathe {
         std::string a     = wait_answer(Ask::Diameters, "diameters");
         size_t      slash = a.find('/');
         std::string c = slash == std::string::npos ? a : a.substr(0, slash), t = slash == std::string::npos ? "" : a.substr(slash + 1);
-        current = c.empty() ? NAN : std::strtod(c.c_str(), nullptr);
-        target  = t.empty() ? NAN : std::strtod(t.c_str(), nullptr);
+        current = um_to_mm(c);  // typed in µm since 2026-12-03; NaN when empty
+        target  = um_to_mm(t);
     }
 
     JogEvent TouchUi::next_jog() {
@@ -593,10 +577,15 @@ namespace lathe {
             }
             nvs_close(h);
         }
-        // a speed saved before a lower limit was set in config.yaml is held to the limit
+        // a speed saved before a lower limit was set in config.yaml is held to the limit (the
+        // gantry speed too since 2026-12-03)
         const double x_max = _owner.max_rate(X_AXIS);
         if (x_max > 0 && rpm > x_max) {
             rpm = x_max;
+        }
+        const double yz_max = std::min(_owner.max_rate(Y_AXIS), _owner.max_rate(Z_AXIS));
+        if (yz_max > 0 && feed > yz_max) {
+            feed = yz_max;
         }
         _tube_rpm = rpm;
         _cut_feed = feed;
@@ -1554,7 +1543,7 @@ namespace lathe {
         _lcd.fillRect(18, 206, 219, 38, PANEL);
         if (why.empty()) {
             char range[48];
-            std::snprintf(range, sizeof(range), tx(T_DEPTH_RANGE), CutSettings::MIN_PASS_MM * 1000, _owner.cut_settings().max_pass_mm * 1000);
+            std::snprintf(range, sizeof(range), tx(T_RANGE_UM), CutSettings::MIN_PASS_MM * 1000, _owner.cut_settings().max_pass_mm * 1000);
             text(range, 18, 208, Font::R16, MUTED, PANEL);
         } else {
             lines(why, 18, 208, 18, Font::R16, ERROR_RED, PANEL, 214, 2);
@@ -1575,6 +1564,20 @@ namespace lathe {
             return true;
         }
         return false;
+    }
+
+    // What box i of the page takes (2026-12-03, see core/Entry.h): Step 3 and Step 5 in whole µm,
+    // the preferences and the X test with one decimal. The keypad refuses a digit beyond it.
+    EntryRule TouchUi::entry_rule(int i) {
+        if (_page == Page::Depth) {
+            return { CutSettings::MIN_PASS_MM * 1000, _owner.cut_settings().max_pass_mm * 1000, 0 };
+        }
+        if (_page == Page::Diameters) {
+            return { MIN_DIAMETER_MM * 1000, MAX_DIAMETER_MM * 1000, 0 };
+        }
+        double lo = 1, hi = 0;
+        field_limits(i, lo, hi);
+        return { lo, hi > 0 ? hi : 99999, 1 };
     }
 
     // A box's name, and on its right the range it takes (the unit is in the box).
@@ -1676,6 +1679,10 @@ namespace lathe {
             _lcd.fillRoundRect(18, 192, 210, 46, 5, WARN_BG);
             _lcd.drawRoundRect(18, 192, 210, 46, 5, WARN_EDGE);
             lines(why, 26, 197, 18, Font::R16, WARN_TEXT, WARN_BG, 196, 2);
+        } else {
+            char range[48];  // as under Step 3's box (2026-12-03)
+            std::snprintf(range, sizeof(range), tx(T_RANGE_UM), MIN_DIAMETER_MM * 1000, MAX_DIAMETER_MM * 1000);
+            text(range, 18, 196, Font::R16, MUTED, PANEL);
         }
     }
 
@@ -2276,7 +2283,7 @@ namespace lathe {
             lines(tx(p == Page::Contact ? T_CONTACT : T_AT_TARGET), 24, 64, 34, Font::M25, INK2, PAPER);
             if (p == Page::Result) {
                 char t[64];
-                std::snprintf(t, sizeof(t), tx(T_TARGET_IS), shown(v.target_od).c_str());
+                std::snprintf(t, sizeof(t), tx(T_TARGET_IS), shown(v.target_od * 1000, 0).c_str());
                 int w = text_width(t, Font::M21) + 30;
                 _lcd.fillRoundRect(24, 152, w, 43, 7, PILL_BG);
                 _lcd.drawRoundRect(24, 152, w, 43, 7, PILL_EDGE);
@@ -2303,8 +2310,8 @@ namespace lathe {
         }
         if (asking && question != _field_question) {
             _field_question = question;
-            _field[0]       = shown(initial[0]);
-            _field[1]       = shown(initial[1]);
+            _field[0]       = shown(initial[0] * 1000, 0);  // µm
+            _field[1]       = shown(initial[1] * 1000, 0);
             _field_sel      = 0;
         }
         _lcd.fillRect(0, 0, 237, H, PANEL);
@@ -2312,7 +2319,7 @@ namespace lathe {
         draw_job_header(5);
         text(tx(T_CURRENT_OD), 18, 30, Font::R18, LABEL, PANEL);
         text(tx(T_TARGET_OD), 18, 111, Font::R18, LABEL, PANEL);
-        text(tx(T_UNIT_MM), 249, 22, Font::R16, MUTED, WHITE, lgfx::middle_left);
+        text(tx(T_UNIT_UM), 249, 22, Font::R16, MUTED, WHITE, lgfx::middle_left);  // in µm since 2026-12-03
         draw_keypad(249, 57);
         draw_fields();
         Button c;
@@ -2675,19 +2682,10 @@ namespace lathe {
 
     void TouchUi::on_button(int id) {
         Page p = _page;
-        auto edit = [&](std::string& s, int key) {
-            if (key == B_KEY_DEL) {
-                if (!s.empty()) {
-                    s.pop_back();
-                }
-            } else if (key == B_KEY_POINT) {
-                if (s.find('.') == std::string::npos && s.size() < 9) {
-                    s = s.empty() ? "0." : s + ".";
-                }
-            } else if (s.size() < 9) {
-                char d = char('0' + (key - B_KEY_0));
-                s      = s == "0" ? std::string(1, d) : s + d;
-            }
+        // A digit beyond what the box takes is refused (2026-12-03, see core/Entry.h).
+        auto edit = [&](std::string& s, int key, const EntryRule& rule) {
+            char k = key == B_KEY_DEL ? '<' : key == B_KEY_POINT ? '.' : char('0' + (key - B_KEY_0));
+            s      = type_key(s, k, rule);
         };
         if ((id >= B_KEY_0 && id <= B_KEY_9) || id == B_KEY_POINT || id == B_KEY_DEL) {
             {
@@ -2696,10 +2694,10 @@ namespace lathe {
             }
             _field_error.clear();
             if (p == Page::Depth) {
-                edit(_entry, id);
+                edit(_entry, id, entry_rule(0));
                 draw_entry();
             } else if (p == Page::Diameters || p == Page::Preference || p == Page::XTest) {
-                edit(_field[_field_sel], id);
+                edit(_field[_field_sel], id, entry_rule(_field_sel));
                 draw_fields();
             }
             return;

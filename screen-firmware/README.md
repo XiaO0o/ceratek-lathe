@@ -124,6 +124,32 @@ the 480 x 320 screen; the details from the group's discussion):
 - PC tests: 67 (the Y / Z1 / Z2 steps, Back to zero and its Stop, the X test's jog, its range and
   the start-up alarm, the same diameter twice in Step 5).
 
+**2026-12-03 (faster moves, the user's values, mm/min):**
+- Calibration: switches B and C at 240 (homing `seek_mm_per_min`, was 120; the 2 mm pull-off
+  stays at 60), along the tube to switch A at 360 (`switch_a_feed_mm_per_min`), then back to the
+  origin at 960 (`calibration_return_feed_mm_per_min`).
+- Before and after each cut (out from the tube, to the start end, back), back to the origin when
+  the job ends, and back into place after switch A ends Step 2: 480 (`travel_feed_mm_per_min`).
+- Unchanged: the arrows (`jog_feed_mm_per_min` 120, 480 once held, never faster toward the tube),
+  Back to zero (480), the cut itself (the gantry speed, 60 unless saved on the Preference page)
+  and Y's and Z's upper limit (960).
+- Switch A is now taken where the probe report (`[PRB:...]`) says it closed, not where the blade
+  stopped. At 360 mm/min the blade stops about 1 mm past the switch (on the machine: closed at
+  Z 155.64, stopped at 156.70), so the old length put the arrows' far end (1 mm short of A) just
+  past the switch.
+- Step 5's diameters are typed in whole µm, like Step 3 (the job still works in mm). Step 6
+  shows the target in µm too. The range, 1–99999 µm, is under the boxes; the job refuses a
+  diameter above 99.999 mm (`Refusal::DiameterTooLarge`). A target above the diameter now is
+  still refused (`TargetNotSmaller`, the boxes turn amber as it is typed).
+- Every keypad box takes at most as many whole digits as its largest value has, and decimals only
+  where they make sense (`core/Entry.h`): Step 3 and Step 5 whole µm (now 4 and 5 digits), the
+  Preference page and the X test one decimal (spindle 3 digits, gantry 3, test time 2). A key
+  beyond that is ignored, so nothing can run out of its box. A value is never shown in exponent
+  form any more (99999999 was shown as "1e+08", and read back as 100000000).
+- PC tests: 73; each speed now has its own number in the tests, so they check which speed every
+  move uses; the simulator's probe stops past switch A and reports where it closed; the keypad
+  limits, the µm reading and the largest diameter are tested.
+
 FluidNC v4.1.1 plus one added module, `lathe_screen`, that drives the MKS TS35-R on the MKS
 DLC32 and runs the operator's guided sequence on the controller, so the lathe can be used
 without a computer. FluidNC's motion, homing, limit and stop code is unchanged except for the two

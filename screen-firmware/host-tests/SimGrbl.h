@@ -127,6 +127,7 @@ namespace lathe_test {
         bool                     homing_fails = false;
         double                   pos[3]       = { 0, 0, 0 };  // machine position X, Y, Z
         double                   switch_a_z   = 1e9;          // where switch A (the probe) is touched on Z
+        double                   probe_overrun = 0;           // mm a probing move goes past switch A before it stops
         double                   jog_step     = 1.0;          // mm a jog to a position moves per status poll
         int                      polls        = 0;
         int                      cancels      = 0;            // jog cancels received
@@ -215,9 +216,11 @@ namespace lathe_test {
                     executed.push_back(line);
                     double target = word(u, 'Z', pos[2]);
                     if (target >= switch_a_z) {
-                        pos[2] = switch_a_z;
+                        pos[2] = switch_a_z + probe_overrun;
                         start("Run");
-                        say("[PRB:0.000,0.000,0.000:1]");
+                        char prb[96];
+                        std::snprintf(prb, sizeof(prb), "[PRB:%.3f,%.3f,%.3f:1]", pos[0], pos[1], switch_a_z);
+                        say(prb);
                         say("ok");
                     } else {
                         pos[2] = target;

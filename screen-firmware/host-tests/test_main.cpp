@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "SimGrbl.h"
+#include "core/Entry.h"
 #include "core/Grbl.h"
 #include "core/Link.h"
 #include "core/Machine.h"
@@ -530,9 +531,18 @@ private:
     }
 };
 
-// at most 1 mm a cut, cut feed 60, Y toward the tube +1, Z toward A +1, moves 120 (480 when
-// held), Y travel 100, Z travel 250, tube 60 rev/min
-static const CutSettings SETTINGS = { 1.0, 60, 1, 1, 120, 480, 100, 250, 60 };
+// at most 1 mm a cut, cut feed 60, Y toward the tube +1, Z toward A +1, arrows 120 (480 when
+// held), Y travel 100, Z travel 250, tube 60 rev/min; before and after a cut 300, along the tube
+// to switch A 360, from A back to the origin 960. Each speed is a different number, so that a
+// test can tell which one a move used.
+static CutSettings test_settings() {
+    CutSettings s                        = { 1.0, 60, 1, 1, 120, 480, 100, 250, 60 };
+    s.travel_feed_mm_per_min             = 300;
+    s.switch_a_feed_mm_per_min           = 360;
+    s.calibration_return_feed_mm_per_min = 960;
+    return s;
+}
+static const CutSettings SETTINGS = test_settings();
 
 // Step 1: hold up for a few looks (about 6 mm toward the tube); Step 2: hold left for about 30 mm.
 static const std::vector<std::string> POSITION = { "Y+hold", "wait", "wait", "wait", "wait", "release", "next",
@@ -572,8 +582,9 @@ static double gword(const std::string& line, char letter) {
 TEST(test_a_cut_goes_in_travels_the_length_while_the_tube_turns_and_comes_back) {
     auto g = pass_gcode(8.0, 12.5, 0.0, 60.0, SETTINGS);
     // 60 mm at 60 mm/min = 1 minute, 60 turns in that minute: feed sqrt(60^2 + 60^2) per minute
-    std::vector<std::string> want = { "G21 G90", "G1 Y8.000 F120.0", "G1 Z0.000 F120.0", "G1 Y12.500 F60.0", "G91",
-                                      "G1 X60.000 Z60.000 F84.9", "G90", "G1 Y8.000 F120.0", "G1 Z0.000 F120.0" };
+    // before and after the cut at the travel speed (300), in to the depth at the cut feed (60)
+    std::vector<std::string> want = { "G21 G90", "G1 Y8.000 F300.0", "G1 Z0.000 F300.0", "G1 Y12.500 F60.0", "G91",
+                                      "G1 X60.000 Z60.000 F84.9", "G90", "G1 Y8.000 F300.0", "G1 Z0.000 F300.0" };
     CHECK(g == want);
     // a far end on the other side of the start: the length runs the other way
     CHECK_EQ(pass_gcode(8.0, 12.5, 60.0, 0.0, SETTINGS).at(5), std::string("G1 X60.000 Z-60.000 F84.9"));
@@ -623,13 +634,15 @@ TEST(test_calibration_finds_b_then_c_then_a_and_goes_back_to_the_origin) {
     SessionRig r({});
     double     a = calibrate(r.machine, SETTINGS, r.ui);
     CHECK((r.board.homings == std::vector<std::string> { "$HY", "$HZ" }));  // B, then C
-    // A: along the tube as far as Z may go, a probing move that stops at the switch
-    CHECK(!r.lines_with("G38.2 Z250.000 F120.0").empty());
+    // A: a little toward the tube (clear of switch B), then along the tube as far as Z may go,
+    // a probing move that stops at the switch; both at the speed to switch A (360)
+    CHECK(!r.lines_with("G1 Y5.000 F360.0").empty());
+    CHECK(!r.lines_with("G38.2 Z250.000 F360.0").empty());
     CHECK_NEAR(a, 180.0, 1e-9);
-    // back to the origin, Z first, faster
+    // back to the origin, Z first, at the calibration's speed back (960)
     auto n = r.board.executed.size();
-    CHECK_EQ(r.board.executed[n - 2], std::string("G1 Z0.000 F480.0"));
-    CHECK_EQ(r.board.executed[n - 1], std::string("G1 Y0.000 F480.0"));
+    CHECK_EQ(r.board.executed[n - 2], std::string("G1 Z0.000 F960.0"));
+    CHECK_EQ(r.board.executed[n - 1], std::string("G1 Y0.000 F960.0"));
     CHECK(!r.machine.needs_homing);
     // the screen ticks Y (switch B), Z1 (C) and Z2 (A) as each is found, then the origin
     std::vector<int>  found;
@@ -644,6 +657,34 @@ TEST(test_calibration_finds_b_then_c_then_a_and_goes_back_to_the_origin) {
     CHECK_NEAR(r.ui.views.back().length_mm, 180.0, 1e-9);  // the screen learns where A is
 }
 
+TEST(test_calibration_takes_switch_a_where_it_closed_not_where_the_blade_stopped) {
+    SessionRig r({});
+    r.board.probe_overrun = 1.06;  // as on the machine at 360 mm/min (2026-12-03)
+    double a              = calibrate(r.machine, SETTINGS, r.ui);
+    CHECK_NEAR(a, 180.0, 1e-9);
+    CHECK_NEAR(r.ui.views.back().length_mm, 180.0, 1e-9);
+    // so the arrows stop 1 mm (switch_a_margin_mm) short of where the switch closes
+    r.ui.jogs = { "Z+hold", "wait", "wait", "wait", "release", "next" };
+    CutSettings s = SETTINGS;
+    s.a_mm        = a;
+    arrows(r.machine, s, r.ui, "Z");
+    auto j = r.lines_with("$J=");
+    CHECK_EQ(j.at(0), std::string("$J=G90 G21 Z179.0000 F120"));
+}
+
+TEST(test_a_probe_report_is_read) {
+    std::vector<double> where;
+    bool                touched = false;
+    CHECK(parse_probe("[PRB:0.000,5.000,155.640:1]", where, touched));
+    CHECK(touched);
+    CHECK_EQ(where.size(), size_t(3));
+    CHECK_NEAR(where[2], 155.64, 1e-9);
+    CHECK(parse_probe("[PRB:1.000,2.000,3.000:0]", where, touched));
+    CHECK(!touched);
+    CHECK(!parse_probe("[MSG:INFO: Screen: Calibrated]", where, touched));
+    CHECK(!parse_probe("[PRB:1.000,x,3.000:1]", where, touched));
+}
+
 TEST(test_a_calibration_that_never_touches_switch_a_is_a_stop) {
     SessionRig r({});
     r.board.switch_a_z = 1e9;  // beyond Z's travel
@@ -655,7 +696,7 @@ TEST(test_a_switch_on_the_way_back_from_calibrating_is_a_warning_and_a_is_kept) 
     SessionRig r({});
     bool       tripped = false;
     r.board.on_poll    = [&](int) {
-        if (!tripped && !r.board.executed.empty() && r.board.executed.back() == "G1 Z0.000 F480.0") {
+        if (!tripped && !r.board.executed.empty() && r.board.executed.back() == "G1 Z0.000 F960.0") {
             tripped = true;
             r.board.press('Z');
             r.board.alarm(1);
@@ -714,7 +755,7 @@ TEST(test_a_whole_job_positions_cuts_until_the_blade_touches_then_cuts_to_the_di
     CHECK_EQ(r.lines_with("G1 X").size(), size_t(3));  // every cut turns the tube
     CHECK_NEAR(gword(r.lines_with("G1 X").at(0), 'Z'), res.length_mm, 1e-6);
     CHECK(res.length_mm > 10);
-    CHECK_EQ(r.board.executed.back(), std::string("G1 Z0.000 F120.0"));  // back at the origin
+    CHECK_EQ(r.board.executed.back(), std::string("G1 Z0.000 F300.0"));  // back at the origin
     CHECK(r.ui.refused.empty());
     CHECK(r.ui.warned.empty());
 }
@@ -823,7 +864,7 @@ TEST(test_the_same_diameter_twice_asks_step_6_at_once_and_yes_ends_the_job) {
     CHECK((tail == std::vector<std::pair<S, int>> { { S::Diameters, 5 }, { S::Result, 6 }, { S::Back, 0 } }));
     CHECK_NEAR(r.ui.views[n - 2].current_od, 20.0, 1e-9);
     CHECK_NEAR(r.ui.views[n - 2].target_od, 20.0, 1e-9);
-    CHECK_EQ(r.board.executed.back(), std::string("G1 Z0.000 F120.0"));  // back at the origin
+    CHECK_EQ(r.board.executed.back(), std::string("G1 Z0.000 F300.0"));  // back at the origin
 }
 
 TEST(test_no_after_the_same_diameter_twice_is_step_5_again) {
@@ -904,7 +945,7 @@ TEST(test_switch_a_touched_in_step_2_all_the_same_ends_the_length_just_before_it
     // calibrated at the start, and again after A (the stop lost the position)
     CHECK((r.board.homings == std::vector<std::string> { "$HY", "$HZ", "$HY", "$HZ" }));
     CHECK_NEAR(res.length_mm, 19.0, 1e-9);  // 1 mm short of A
-    CHECK(!r.lines_with("G1 Z19.000 F120.0").empty());  // back to just before A, then in to Step 1's Y
+    CHECK(!r.lines_with("G1 Z19.000 F300.0").empty());  // back to just before A, then in to Step 1's Y
     CHECK_NEAR(gword(r.lines_with("G1 X").at(0), 'Z'), 19.0, 1e-9);
     CHECK(r.ui.warned.empty());  // planned: a message, no warning
     CHECK(r.ui.heard("Switch A at Z 20.0"));
@@ -937,7 +978,7 @@ TEST(test_abort_ends_the_job_where_it_is) {
     }
     CHECK(quit);
     CHECK_EQ(r.session.result.cuts, 1);
-    CHECK(r.lines_with("G1 Y0.000 F120.0").empty());  // not sent back to the origin (the job's way back)
+    CHECK(r.lines_with("G1 Y0.000 F300.0").empty());  // not sent back to the origin (the job's way back)
 }
 
 TEST(test_abort_while_an_arrow_is_held_stops_the_move) {
@@ -965,7 +1006,7 @@ TEST(test_a_switch_on_the_way_back_is_a_warning_and_the_job_is_still_done) {
     bool       tripped = false;
     r.board.on_poll    = [&](int) {
         // during the way back (its first move: out to Y 0; a cut only goes out to Step 1's Y - 2 mm)
-        if (!tripped && !r.board.executed.empty() && r.board.executed.back() == "G1 Y0.000 F120.0") {
+        if (!tripped && !r.board.executed.empty() && r.board.executed.back() == "G1 Y0.000 F300.0") {
             tripped = true;
             r.board.press('Z');
             r.board.alarm(1);
@@ -984,7 +1025,7 @@ TEST(test_a_stop_the_operator_made_is_a_message_not_a_warning) {
     r.ui.on_purpose = true;
     bool tripped    = false;
     r.board.on_poll = [&](int) {
-        if (!tripped && !r.board.executed.empty() && r.board.executed.back() == "G1 Y0.000 F120.0") {
+        if (!tripped && !r.board.executed.empty() && r.board.executed.back() == "G1 Y0.000 F300.0") {
             tripped = true;
             r.board.alarm(1);
         }
@@ -1124,6 +1165,57 @@ TEST(test_the_newest_alarm_after_a_mark_is_found) {
     CHECK_EQ(r.lathe.last_alarm(r.lathe.link.unsolicited.size()), -1);  // nothing newer
 }
 
+TEST(test_a_box_takes_no_more_digits_than_its_largest_value_has) {
+    const EntryRule um5 { 1, 99999, 0 };  // Step 5, in µm
+    std::string     s;
+    for (char k : std::string("999999999")) {
+        s = type_key(s, k, um5);
+    }
+    CHECK_EQ(s, std::string("99999"));  // five digits, then the keypad refuses the rest
+    CHECK_EQ(type_key(s, '.', um5), s);  // whole µm: no point
+    CHECK_EQ(type_key(s, '<', um5), std::string("9999"));
+    CHECK_EQ(type_key("0", '7', um5), std::string("7"));  // no leading zero
+    const EntryRule rpm { 1, 240, 1 };  // the spindle speed on the Preference page
+    s.clear();
+    for (char k : std::string("2400.55")) {
+        s = type_key(s, k, rpm);
+    }
+    CHECK_EQ(s, std::string("240.5"));  // three digits, one point, one decimal
+    CHECK_EQ(type_key("", '.', rpm), std::string("0."));
+    CHECK_EQ(whole_digits({ 10, 1000, 0 }), 4);  // Step 3 with max_pass_mm 1.0
+    CHECK_EQ(whole_digits({ 5, 60, 1 }), 2);     // the X test's time
+    CHECK_EQ(whole_digits({ 1, 960, 1 }), 3);    // the gantry speed
+    CHECK_EQ(whole_digits({ 0, 0.5, 0 }), 1);
+}
+
+TEST(test_a_value_in_a_box_is_never_shown_in_exponent_form) {
+    CHECK_EQ(entry_text(99999999, 1), std::string("99999999"));  // "%g" showed "1e+08"
+    CHECK_EQ(entry_text(180.0, 1), std::string("180"));
+    CHECK_EQ(entry_text(9.876 * 1000, 0), std::string("9876"));  // a diameter in mm, shown in µm
+    CHECK_EQ(entry_text(0.5, 1), std::string("0.5"));
+    CHECK_EQ(entry_text(1e12, 0), std::string(""));  // too long for a box
+    CHECK_EQ(entry_text(NAN, 1), std::string(""));
+}
+
+TEST(test_a_box_in_micrometres_is_read_as_millimetres) {
+    CHECK_NEAR(um_to_mm("12"), 0.012, 1e-12);
+    CHECK_NEAR(um_to_mm("9876"), 9.876, 1e-12);
+    CHECK(std::isnan(um_to_mm("")));
+    CHECK(std::isnan(um_to_mm(".")));
+    CHECK(std::isnan(um_to_mm("1e5")));
+    CHECK(std::isnan(um_to_mm("1.2.3")));
+}
+
+TEST(test_step_5_refuses_a_diameter_above_the_largest_the_screen_takes) {
+    // 100 mm is more than 99999 µm (five digits); the larger target is refused for its size first
+    SessionRig r({ "0.5", "y", "100/19", "20/100", "20/19", "y" });
+    CutResult  res = r.session.run();
+    CHECK((r.ui.refused == std::vector<Refusal> { Refusal::DiameterTooLarge, Refusal::DiameterTooLarge }));
+    CHECK(r.ui.heard("at most 99.999 mm"));
+    CHECK(res.done);
+    CHECK_EQ(res.cuts, 2);  // Step 3's cut and the one from 20 to 19 mm
+}
+
 TEST(test_settings_that_make_no_sense_are_refused) {
     CHECK(SETTINGS.problem().empty());
     CutSettings s = SETTINGS;
@@ -1135,6 +1227,15 @@ TEST(test_settings_that_make_no_sense_are_refused) {
     s                     = SETTINGS;
     s.cut_feed_mm_per_min = -1;
     CHECK(!s.problem().empty());
+    s                        = SETTINGS;
+    s.travel_feed_mm_per_min = 0;
+    CHECK(contains(s.problem(), "travel_feed_mm_per_min"));
+    s                          = SETTINGS;
+    s.switch_a_feed_mm_per_min = 0;
+    CHECK(contains(s.problem(), "switch_a_feed_mm_per_min"));
+    s                                    = SETTINGS;
+    s.calibration_return_feed_mm_per_min = 0;
+    CHECK(contains(s.problem(), "calibration_return_feed_mm_per_min"));
     s                 = SETTINGS;
     s.z_cut_direction = 0;
     CHECK(!s.problem().empty());
