@@ -193,7 +193,7 @@ function Cmd-Restore {
 
 function Cmd-Test {
     if (-not (Get-Command g++ -ErrorAction SilentlyContinue)) {
-        Say "g++ is not installed, so the PC tests are skipped. They are optional: they passed (40 tests) when the package was made."
+        Say "g++ is not installed, so the PC tests are skipped. They are optional."
         return
     }
     $tests = Join-Path $Here "host-tests"
@@ -201,7 +201,7 @@ function Cmd-Test {
     $core  = Get-ChildItem (Join-Path $lathe "core\*.cpp") | ForEach-Object { $_.FullName }
     & g++ -std=c++17 -O1 "-I$tests" "-I$lathe" (Join-Path $tests "test_main.cpp") @core -o (Join-Path $tests "lathe_tests.exe")
     if ($LASTEXITCODE -ne 0) { Die "the tests did not compile" }
-    & (Join-Path $tests "lathe_tests.exe") (Join-Path $tests "vectors.txt")
+    & (Join-Path $tests "lathe_tests.exe")
 }
 
 switch ($Command) {

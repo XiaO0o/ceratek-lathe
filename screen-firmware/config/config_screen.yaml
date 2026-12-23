@@ -2,15 +2,15 @@
 # Controller: MKS DLC32 V2.2, three TMC2209 drivers in stand-alone mode.
 # Written for FluidNC v4.1.1 (key names checked against that release's source).
 #
-# STATUS: bench configuration. Nothing here has run on the board yet.
+# STATUS: these are the settings on the finished lathe (2026-12-03).
 #   - Pin numbers are from the MKS DLC32 V2.1 drawings. The limit headers and the motor
 #     headers were confirmed on our V2.2 board (bench tests T3 and T4); the I2S and SD card
 #     pins were not checked separately.
-#   - Every value marked BENCH is a safe starting point for the stand-in motor. It is
-#     measured again on the machine and changed here, never in code.
+#   - A value marked BENCH was chosen in the tests before the machine was built. Check it
+#     on the machine before relying on it, and change it here, never in code.
 #
-# Axis roles (docs/hardware.md, "Planned lathe wiring"):
-#   X = tube rotation      unit: 1 revolution      added later (not on the bench yet)
+# Axis roles (docs/hardware.md, "Wiring of the lathe"):
+#   X = tube rotation      unit: 1 revolution      no switch
 #   Y = toward the tube    unit: 1 mm              homes at switch B (retracted end)
 #   Z = along the tube     unit: 1 mm              homes at switch C (start end); switch A at the far end
 # Start corner = B and C both touched (homing). Plan of a pass: lathe/core/Plan.h.
@@ -66,7 +66,7 @@ axes:
       positive_direction: false          # BENCH: decided by where the switch sits on the machine
       mpos_mm: 0.000
       feed_mm_per_min: 60.000
-      seek_mm_per_min: 240.000           # 2026-12-03: 240 at the user's request (120 since 2026-11-24, when the group found 300 too fast); the 2 mm pull-off stays at feed_mm_per_min
+      seek_mm_per_min: 240.000           # 2026-12-03: 240 (120 since 2026-11-24, when the group found 300 too fast); the 2 mm pull-off stays at feed_mm_per_min
       settle_ms: 250
       seek_scaler: 1.100
       feed_scaler: 5.000                 # BENCH: the slow second touch may search 5 x pulloff = 10 mm (10 s at 60 mm/min), time to press a switch by hand; 1.100 on the machine
@@ -89,7 +89,7 @@ axes:
       positive_direction: false          # BENCH
       mpos_mm: 0.000
       feed_mm_per_min: 60.000
-      seek_mm_per_min: 240.000           # 2026-12-03: 240 at the user's request (120 since 2026-11-24, when the group found 300 too fast); the 2 mm pull-off stays at feed_mm_per_min
+      seek_mm_per_min: 240.000           # 2026-12-03: 240 (120 since 2026-11-24, when the group found 300 too fast); the 2 mm pull-off stays at feed_mm_per_min
       settle_ms: 250
       seek_scaler: 1.100
       feed_scaler: 5.000                 # BENCH: the slow second touch may search 5 x pulloff = 10 mm (10 s at 60 mm/min), time to press a switch by hand; 1.100 on the machine
@@ -103,7 +103,7 @@ axes:
 
 control:
   # 2026-11-24, the group's plan: the switch on the "X" header is switch A (far end of Z),
-  # used as the probe input below. No stop switch is wired.
+  # used as the probe input below. The red stop button is not an input: it cuts the 12 V supply.
   estop_pin: NO_PIN
   safety_door_pin: NO_PIN
   reset_pin: NO_PIN
@@ -188,7 +188,7 @@ lathe_screen:
   # The arrows (a tap, and a hold at first). Held a while, they go four times faster, but never
   # toward the tube; Back to zero on the Manual page goes at that faster speed too.
   jog_feed_mm_per_min: 120.0
-  # The other moves, each at its own speed (2026-12-03, the user's values; at most Y's and Z's
+  # The other moves, each at its own speed (2026-12-03; at most Y's and Z's
   # max_rate). Switches B and C in the calibration: homing/seek_mm_per_min under axes above.
   # Before and after each cut (out from the tube, to the start end, back), back to the origin
   # when the job ends, and back into place after switch A ends Step 2:

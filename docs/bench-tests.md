@@ -5,6 +5,11 @@ one stand-in motor, three limit switches, the power supply, a USB cable and jump
 before the machine frame is available. Each test proves one link of the chain the lathe
 depends on and settles a value or a behaviour the control software needs.
 
+They were done in November 2026 with the first version of the software, a Python program on a
+laptop. The `python -m lathe` commands below and the files in `lathe/`, `config/` and `firmware/`
+are from that version, which is in the history at
+[commit 9680694](https://github.com/XiaO0o/ceratek-lathe/tree/9680694d3286d0b0f030e0056f9f61c2890b6518).
+
 Read [hardware.md](hardware.md) first, in particular the handling rules.
 
 The controller needs its 12 V supply for every test: it does not run from USB. Tests T2 and

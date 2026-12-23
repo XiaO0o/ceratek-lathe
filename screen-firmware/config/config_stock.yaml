@@ -9,7 +9,7 @@
 #   - Every value marked BENCH is a safe starting point for the stand-in motor. It is
 #     measured again on the machine and changed here, never in code.
 #
-# Axis roles (docs/hardware.md, "Planned lathe wiring"):
+# Axis roles (docs/hardware.md, "Wiring of the lathe"):
 #   X = tube rotation      unit: 1 revolution      no limit switch, no travel limit
 #   Y = depth of cut       unit: 1 mm              homes at the retracted end
 #   Z = feed along tube    unit: 1 mm              homes at the start end

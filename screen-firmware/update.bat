@@ -24,7 +24,7 @@ exit /b 0
 
 :failed
 echo.
-echo ==== FAILED. Copy the last lines above and send them to Claude. ====
+echo ==== FAILED. The reason is in the last lines above. ====
 echo If it says COM7 does not exist: is the 12 V supply on, and is the USB cable plugged in?
 echo.
 pause

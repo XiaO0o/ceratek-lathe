@@ -1,6 +1,7 @@
 # Controller hardware notes
 
-What the wiring and the software have to respect.
+What the wiring and the software have to respect. Written during the bench tests in November
+2026 and updated in December for the finished lathe.
 
 Our controller is an **MKS DLC32 V2.2**. Makerbase has published drawings only up to V2.1
 (<https://github.com/makerbase-mks/MKS-DLC32>; the request for V2.2 files is open there as
@@ -14,13 +15,13 @@ issue #600). Every fact below therefore says how we know it:
 One V2.1 detail is already known not to hold: the V2.1 schematic shows USB feeding the 5 V
 rail, but our board does not run from USB (section 4).
 
-## 1. What is on the bench
+## 1. The parts
 
 | Part | Detail | Source |
 | --- | --- | --- |
 | Controller | MKS DLC32 V2.2, ESP32 module, CH340C USB-serial chip | seen (silkscreen) |
 | Firmware as delivered | MKS `V2.2.6(8M.H35.20241121)`, Grbl 1.1h protocol, 3 axes | seen (T2 record) |
-| Firmware now | FluidNC v4.1.1 (esp32-wifi) with `firmware/fluidnc/config.yaml`, flashed 2026-11-14. The screen is not supported by FluidNC and stays dark | seen (probe record of 2026-11-14) |
+| Firmware now | FluidNC v4.1.1 with the team's touchscreen module, see [screen-firmware](../screen-firmware/README.md). Plain FluidNC does not support the screen and leaves it dark | seen |
 | Stepper drivers | 3 plug-in modules, TMC2209-LA, 0.11 ohm sense resistors, blue heatsinks | seen on the X module; Y and Z assumed identical |
 | Screen | MKS TS35-R V2.0 (board marked 002) on the two EXP ribbon cables. Works once each ribbon is on the right socket (section 5) | seen |
 | Fan | on the 2-pin `-12/24V+` header; runs on the 12 V supply | seen |
@@ -119,7 +120,7 @@ real steps per revolution on every socket, so the modules do not need to come ou
 
 Motor current: with 0.11 ohm sense resistors, `I_rms = 0.71 x Vref` (Vref in volts, measured
 with a multimeter between the potentiometer and ground with the board powered).
-**TBD**: measure the three Vref values before any long run.
+On the lathe the current is set to 1 A, a Vref of about 1.41 V.
 
 All three drivers share one enable signal: the motors are energised or released together.
 
@@ -142,18 +143,18 @@ DC jack 12-24 V --> 10 A fuse --> motor supply --> drivers, fan header, spindle 
 - **There is no power switch on the board** (**seen**). The `SWICTH` pads next to the fuse are
   empty; per the wiring manual an external switch can be fitted there, with the fuse removed.
   The red part beside the DC jack is the 10 A blade fuse.
-- Power is therefore cut by unplugging the adapter, and that turns the controller itself off.
-  When power returns the firmware starts from scratch and the machine position is unknown:
-  the machine must be re-homed. **TBD**: confirm on the bench that the serial port disappears
-  when the supply is removed, so the software can tell a power cut from a silent controller.
+- On the lathe the red stop button sits in the 12 V lead between the adapter and the DC jack.
+  Pressing it turns the whole controller off, and its serial port disappears from the computer.
+  When power returns the firmware starts from scratch and the machine position is unknown, so
+  the lathe finds its switches again before anything else.
 - Three LEDs show the supply rails: `VIN`, `5V`, `3V3`. All three must be lit. The wiring
   manual's rule: if the `5V` LED goes out, unplug the supply at once and look for a short
   circuit on a limit switch connector.
 - The 2-pin `12/24V` headers (where the fan is plugged in) carry the DC input voltage
   directly. A 12 V fan on a 24 V supply will be destroyed.
-- 12 V at 2.5 A is enough for bench work with one motor. Three motors running together will
-  be close to its limit, and a stepper loses torque earlier at 12 V than at 24 V; bench test
-  T6 measures what the rotation motor can do on this supply.
+- 12 V at 2.5 A was enough for the lathe: during a cut only the tube motor turns fast. A
+  stepper loses torque earlier at 12 V than at 24 V; bench test T6 measured what the rotation
+  motor can do on this supply.
 
 ## 5. Screen and ribbon cables
 
@@ -202,19 +203,21 @@ bench test T3:
 - So the 5 V pin of a limit header is identified first, with a two-wire check that cannot
   short anything (the pre-check in bench test T3).
 
-## 7. Planned lathe wiring
+## 7. Wiring of the lathe
 
-A proposal, to be confirmed together with the firmware choice and the mechanical layout.
+| Machine function | Connector on the controller | Notes |
+| --- | --- | --- |
+| Tube rotation (X) | `X-Motor` | no switch; one unit is one turn |
+| Blade toward and away from the tube (Y) | `Y1-Motor` | `Y2-Motor` is the same driver and is not used |
+| Blade along the tube (Z) | `Z-Motor` | |
+| Switch B, blade fully back (Y) | `Y` limit header (IO35) | the origin of Y |
+| Switch C, start end of the tube (Z) | `Z` limit header (IO34) | the origin of Z |
+| Switch A, far end of the tube (Z) | `X` limit header (IO36) | read as the probe input |
+| Touchscreen | `EXP1` and `EXP2` | section 5 |
+| Red stop button | in the 12 V supply lead | cuts the power to everything; not an input |
 
-| Machine function | Controller axis | Motor header | Home switch |
-| --- | --- | --- | --- |
-| Tube rotation | X | `X-Motor` | none |
-| Depth of cut (the team's Y axis) | Y | `Y1-Motor` | `Y` (IO35), at the retracted end |
-| Feed along the tube (the team's Z axis) | Z | `Z-Motor` | `Z` (IO34), at the start end |
-| Stop switch | - | - | `Probe` (IO22) or `X` (IO36), decided with the firmware |
-
-This keeps the axis names used in the design reports, and leaves the X limit input free
-because a rotating axis has no end to find.
+The pins and the direction of each axis are set in
+[config_screen.yaml](../screen-firmware/config/config_screen.yaml).
 
 ## 8. Test motor
 
@@ -264,20 +267,20 @@ which is why they live in configuration and not in code.
    the motor and the driver heatsinks stay comfortable to touch.
 7. Keep fingers, sleeves and cables away from the motor shaft and its gears when it is powered.
 
-## 10. To be recorded
+## 10. Values on our board
 
 | Item | Value |
 | --- | --- |
 | Board revision on the silkscreen | MKS DLC32 V2.2 |
 | Power supply label | 12 V, 2.5 A |
-| Fan label: voltage | **TBD** (runs on 12 V) |
+| Fan label: voltage | not read; it runs on the 12 V supply |
 | Driver module | TMC2209-LA, 0.11 ohm sense resistors |
 | DIP switches, X (M0 M1 M2) | on, on, on |
 | DIP switches, Y and Z | not looked at; all three sockets gave one turn for 3200 steps by eye (T4), so 16 microsteps |
-| Vref, X / Y / Z | **TBD** (needs a multimeter) |
+| Vref, X / Y / Z | about 1.41 V (1 A) |
 | Firmware as delivered | `V2.2.6(8M.H35.20241121)`, see `records/20261113-161720_probe.txt` |
 | Limit header pin order on V2.2 | `5V / GND / S` from the motor-header side, same as V2.1 (T3) |
 | Limit switch module | active (0 V) and LED on while pressed; inputs X, Y, Z each read their own switch (T3) |
 | Screen: why it stayed dark | the two ribbons were swapped; corrected (section 5) |
 | X driver module after it was taken out | put back before power-on, same way round as Y and Z |
-| Does the serial port disappear when the supply is unplugged | **TBD** |
+| Does the serial port disappear when the supply is unplugged | yes |
