@@ -4,7 +4,7 @@
 
 A small lathe that cuts the outside of a ceramic tube down to the diameter you type in. One motor turns the tube between two printed tips, and a carbide blade moves along it and takes off a thin layer. It is run from a touchscreen and needs no computer.
 
-We built it in the fall of 2026 for GNG5140 at the University of Ottawa (Group 3, Ceratek), for a research team that needs thin ceramic tubes for hydrogen experiments. This repository has the code, the machine settings and the test records. The user manual and the design files are on our [MakerRepo page](https://makerepo.com/XiaoWang4396/3194.ceramic-lathe).
+We built it in the fall of 2026 for GNG5140 at the University of Ottawa (Group 3, Ceratek), for a research team that needs thin ceramic tubes for hydrogen experiments. This repository has the code, the machine settings and the test records. The user manual is on our [MakerRepo page](https://makerepo.com/XiaoWang4396/3194.ceramic-lathe), and its Appendix I links to the CAD model.
 
 ## Using the lathe
 
